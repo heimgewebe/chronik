@@ -125,40 +125,32 @@ def test_H_superseded_relation_keeps_old_and_new_history(paths):
     assert k.get(new["event_id"])["found"]
 
 
-@pytest.mark.parametrize("secret", [
-    "api_key=abc123456",
-    "Bearer abcdefghijklmnopqrstuvwxyz",
-    "ghp_" + "z"*30,
-    "-----BEGIN PRIVATE KEY-----",
+@pytest.mark.parametrize("statement", [
+    "Nonsecret: metadata was verified.",
+    "Password: rotation was verified.",
+    "API key: not present in the report.",
+    "Bearer token handling was tested.",
+    "Secret: configuration is managed separately.",
+    "client_secret=synthetic-test-value",
 ])
-def test_I_private_raw_credentials_refused(paths, secret):
+def test_literal_prose_survives_exact_capture_import_readback(paths, statement):
     data, outbox = paths
-    with pytest.raises(ValueError):
-        event("private:1", statement="Credential: " + secret)
-    assert k.coverage(outbox, data)["verified"] == []
-
-
-def test_nonsecret_metadata_prose_survives_exact_capture_import_readback(paths):
-    data, outbox = paths
-    value = event("prose:nonsecret", statement="Nonsecret: metadata was verified.")
+    value = event("prose:literal", statement=statement)
     assert k.capture(value, outbox)["queued"]
     assert k.import_pending(outbox, data)["verified"] == 1
     assert k.get(value["event_id"])["event"] == value
 
 
-@pytest.mark.parametrize("separator", [":", "="])
-@pytest.mark.parametrize("label", [
-    "secret", "SECRET", "client_secret", "client-secret", "clientSecret",
-    "clientsecret", "shared_secret", "password", "api_key", "access_token",
-])
-def test_explicit_credential_assignments_remain_rejected(label, separator):
-    with pytest.raises(ValueError, match="credential-like data"):
-        event("credential:synthetic", statement=f"{label}{separator}synthetic-test-value")
-
-
-def test_custom_credential_assignment_remains_rejected():
-    with pytest.raises(ValueError, match="credential-like data"):
-        event("credential:synthetic", statement="customsecret=synthetic-test-value")
+@pytest.mark.parametrize("statement", ["", "a" * 901, "line\nbreak", "nul\x00byte"])
+def test_statement_structural_constraints_remain(statement):
+    if not statement:
+        value = event("prose:invalid")
+        value["statement"] = statement
+        with pytest.raises(ValueError):
+            k.validate(value)
+    else:
+        with pytest.raises(ValueError):
+            event("prose:invalid", statement=statement)
 
 
 def test_write_failure_is_a_visible_gap_without_blind_success(paths, monkeypatch):

@@ -38,18 +38,13 @@ SUBJECT_KEYS = frozenset({"repo", "host", "service", "component", "pr_number", "
 SHA = re.compile(r"sha256:[0-9a-f]{64}\Z")
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9:/._@#-]{0,239}\Z")
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._/-]{0,159}\Z")
-# Guard common credential formats, not a substitute for explicit data minimization.
+# Structured identifiers must not contain credential-shaped values.
+# Free-text statements are producer-minimized and are not classified here.
 SECRETS = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|"
     r"(?i:github_pat_[A-Za-z0-9_]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|"
     r"sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|"
-    r"Bearer\s+\S+|(?:password|api[_-]?key|access[_-]?token|"
-    # Generic secret labels are words or conventional compound identifiers,
-    # not arbitrary suffixes of prose words (such as "nonsecret").
-    r"secret(?=\s*=)|(?<![A-Za-z0-9])secret|(?-i:(?<=[a-z0-9])Secret)|"
-    r"(?<![A-Za-z0-9])(?:client|shared|app|service|consumer|signing|"
-    r"webhook|jwt|auth|oauth|api|access|refresh|session|database|db)secret"
-    r")\s*[:=]\s*\S+)"
+    r"Bearer\s+\S+|(?:password|api[_-]?key|access[_-]?token|secret)\s*[:=]\s*\S+)"
 )
 MAX_ENTRY_BYTES = 16 * 1024
 MAX_EVENTS_PER_IMPORT = 200
@@ -67,13 +62,20 @@ def digest(value: bytes) -> str:
 def _text(value: Any, maximum: int, label: str) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > maximum:
         raise ValueError(f"{label} must be a nonempty bounded string")
-    if "\x00" in value or SECRETS.search(value):
+    if "\x00" in value:
+        raise ValueError(f"{label} contains a NUL character")
+    return value
+
+
+def _reference_text(value: Any, maximum: int, label: str) -> str:
+    value = _text(value, maximum, label)
+    if SECRETS.search(value):
         raise ValueError(f"{label} contains forbidden raw or credential-like data")
     return value
 
 
 def _timestamp(value: Any) -> datetime:
-    _text(value, 40, "ts")
+    _reference_text(value, 40, "ts")
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as exc:
@@ -93,13 +95,13 @@ def validate(event: dict[str, Any]) -> dict[str, Any]:
     if event["schema_version"] != VERSION or event["kind"] != KIND:
         raise ValueError("unsupported knowledge event contract")
     _timestamp(event["ts"])
-    record_key = _text(event["record_key"], 160, "record_key")
+    record_key = _reference_text(event["record_key"], 160, "record_key")
     if not KEY.fullmatch(record_key):
         raise ValueError("record_key must be a stable opaque reference")
     source = event["source"]
     if not isinstance(source, dict) or set(source) != SOURCE_KEYS:
         raise ValueError("source requires system and component")
-    source = {name: _text(source[name], 100, f"source.{name}") for name in SOURCE_KEYS}
+    source = {name: _reference_text(source[name], 100, f"source.{name}") for name in SOURCE_KEYS}
     if not KEY.fullmatch(source["system"]) or not KEY.fullmatch(source["component"]):
         raise ValueError("invalid source identity")
     if event["event_id"] != identity(source, record_key):
@@ -113,7 +115,7 @@ def validate(event: dict[str, Any]) -> dict[str, Any]:
             if type(value) is not int or value < 1:
                 raise ValueError("pr_number must be positive integer")
         else:
-            _text(value, 200, "subject." + name)
+            _reference_text(value, 200, "subject." + name)
             if name == "component":
                 # Grabowski accepts trimmed, bounded Unicode component labels.
                 # Reject controls and leading/trailing whitespace without
@@ -136,7 +138,7 @@ def validate(event: dict[str, Any]) -> dict[str, Any]:
             or len(set(refs)) != len(refs)):
         raise ValueError("each knowledge entry needs 1-8 distinct evidence refs")
     for ref in refs:
-        _text(ref, 240, "evidence_ref")
+        _reference_text(ref, 240, "evidence_ref")
         if not REF.fullmatch(ref):
             raise ValueError("invalid evidence reference")
     relations = event["relations"]
