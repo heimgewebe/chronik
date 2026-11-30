@@ -43,7 +43,13 @@ SECRETS = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|"
     r"(?i:github_pat_[A-Za-z0-9_]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|"
     r"sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|"
-    r"Bearer\s+\S+|(?:password|api[_-]?key|access[_-]?token|secret)\s*[:=]\s*\S+)"
+    r"Bearer\s+\S+|(?:password|api[_-]?key|access[_-]?token|"
+    # Generic secret labels are words or conventional compound identifiers,
+    # not arbitrary suffixes of prose words (such as "nonsecret").
+    r"secret(?=\s*=)|(?<![A-Za-z0-9])secret|(?-i:(?<=[a-z0-9])Secret)|"
+    r"(?<![A-Za-z0-9])(?:client|shared|app|service|consumer|signing|"
+    r"webhook|jwt|auth|oauth|api|access|refresh|session|database|db)secret"
+    r")\s*[:=]\s*\S+)"
 )
 MAX_ENTRY_BYTES = 16 * 1024
 MAX_EVENTS_PER_IMPORT = 200

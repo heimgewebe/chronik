@@ -138,6 +138,29 @@ def test_I_private_raw_credentials_refused(paths, secret):
     assert k.coverage(outbox, data)["verified"] == []
 
 
+def test_nonsecret_metadata_prose_survives_exact_capture_import_readback(paths):
+    data, outbox = paths
+    value = event("prose:nonsecret", statement="Nonsecret: metadata was verified.")
+    assert k.capture(value, outbox)["queued"]
+    assert k.import_pending(outbox, data)["verified"] == 1
+    assert k.get(value["event_id"])["event"] == value
+
+
+@pytest.mark.parametrize("separator", [":", "="])
+@pytest.mark.parametrize("label", [
+    "secret", "SECRET", "client_secret", "client-secret", "clientSecret",
+    "clientsecret", "shared_secret", "password", "api_key", "access_token",
+])
+def test_explicit_credential_assignments_remain_rejected(label, separator):
+    with pytest.raises(ValueError, match="credential-like data"):
+        event("credential:synthetic", statement=f"{label}{separator}synthetic-test-value")
+
+
+def test_custom_credential_assignment_remains_rejected():
+    with pytest.raises(ValueError, match="credential-like data"):
+        event("credential:synthetic", statement="customsecret=synthetic-test-value")
+
+
 def test_write_failure_is_a_visible_gap_without_blind_success(paths, monkeypatch):
     data, outbox = paths
     value = event("busy:1")
