@@ -87,9 +87,12 @@ number as `hidden_superseded`; the history itself is unchanged.
 `get` exits with status 3 when the event is not in the committed ledger
 (`"found": false`), so callers cannot mistake absence for a verified import.
 
-Minimize and verify content *before* capture. Capture validates identity,
-bounds, refs and common credential-like patterns; it does not provide magical
-detection of every private datum. No raw chats, prompts, task logs or secrets.
+Minimize and verify content *before* capture. Producers must not submit raw
+chats, prompts, task logs or credentials. Capture validates identity, bounds
+and references, including credential-shaped structured identifiers. It stores
+the statement literally, without content classification or keyword-based
+rejection. Producers own content minimization; Chronik owns persistence and
+integrity.
 
 ## Persistence and error states
 
