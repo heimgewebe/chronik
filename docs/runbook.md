@@ -110,16 +110,23 @@ existing `compact-outbox --apply` CLI, not a new deployment authority.
 Use only the artifacts from a reviewed protected-main revision, the existing
 installed Chronik runtime and data paths, the existing writer/compaction lock,
 the 24-hour grace period, 256-source and 64 MiB limits, and native user systemd.
-Verify the unit contents and target paths, absence of another compactor
-schedule, runtime compatibility, and the existing import path before enabling.
-If the installed units differ unexpectedly or any required invariant fails,
-stop and resolve the discrepancy; do not overwrite a foreign configuration.
+Before installation, verify the unit contents and target paths, absence of
+another compactor schedule, runtime compatibility, and the existing import
+path. Capture the previous unit files and their enabled/active states (or
+record their absence), including which files this operation will create.
+Bind the existing installation receipt to the exact protected-main commit
+and SHA-256 hashes of both reviewed unit artifacts; verify the installed
+bytes against those hashes. If the installed units differ unexpectedly or
+any required invariant fails, stop and resolve the discrepancy; do not
+overwrite a foreign configuration.
 
 After enabling, verify the loaded unit identity, enabled timer, actual service
 outcome, import confirmation, integrity, and measured execution cost. If the
 service fails, stop and disable this timer and restore only the previous unit
-files, or remove only files installed by this operation. Use existing systemd
-and import evidence; no separate approval record or scheduler is required.
+files and prior unit state, or remove only files installed by this operation.
+Read back the restored state against the captured preimage. Use the existing
+receipt, systemd and import evidence; no separate approval record or
+scheduler is required.
 
 This delegation does not authorize secret handling, listener or port changes,
 fleet mutations, deployment of a different shared runtime, or modification of

@@ -210,6 +210,10 @@ def test_local_compactor_delegation_is_bounded(runbook_content: str):
         "writer/compaction lock", "24-hour grace period",
         "256-source and 64 MiB limits", "absence of another compactor",
         "import confirmation", "does not authorize secret handling",
+        "Capture the previous unit files", "record their absence",
+        "exact protected-main commit", "SHA-256 hashes of both reviewed unit artifacts",
+        "verify the installed bytes against those hashes",
+        "Read back the restored state against the captured preimage",
         "deployment of a different shared runtime",
         "modification of the existing import service",
     ):

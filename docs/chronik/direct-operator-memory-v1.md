@@ -290,12 +290,20 @@ die vorbereitete Dateiidentität und Grace-Periode werden weiterhin vollständig
 geprüft. Ein begrenztes, je nominalem 15-Minuten-Intervall rotierendes Fenster
 über die verbleibenden Quellen verhindert bei stabilem Bestand, dass alte
 nichtterminalisierte oder anderweitig ungeeignete Quellen spätere Kandidaten
-dauerhaft verdrängen. Es gibt keinen zusätzlichen persistenten Cursor.
+dauerhaft verdrängen, sofern aufeinanderfolgende nominale Intervalle erreicht
+werden. Ausgelassene Intervalle, manuelle Wiederholungen und ein veränderter
+Bestand können die Abdeckung verzögern. Es gibt keinen zusätzlichen
+persistenten Cursor.
 Die Grenzen sind mit `--max-sources` und `--max-bytes` explizit enger oder weiter
 setzbar. Nicht vollständig validierte Quellen außerhalb des Fensters werden
 unter `loose_sources_deferred`, Grace-Ausschlüsse und andere Rückstellungen
-unter `skipped_by_reason` gezählt. Die Quell- und Ledger-Effektprüfungen bleiben
-unverändert.
+unter `skipped_by_reason` gezählt. `loose_sources_grace_prefiltered` zählt die
+vorab aufgrund von Metadaten ausgeschlossenen Dateien; diese werden in diesem
+Lauf nicht auf Inhalt, Namen oder Terminalität geprüft. Die Summe aus
+`loose_sources_considered`, `loose_sources_deferred` und
+`loose_sources_grace_prefiltered` entspricht `loose_sources_seen`. Spätere
+Grace-Ausschlüsse sind bereits in `loose_sources_considered` enthalten.
+Die Quell- und Ledger-Effektprüfungen bleiben unverändert.
 
 Erst `--apply` erlaubt die Veröffentlichung eines Bundles und das anschließende
 Entfernen geeigneter loser Quellen. Der Import-Timer führt diese Kompaktierung

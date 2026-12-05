@@ -842,6 +842,11 @@ def test_grace_pending_sources_do_not_exhaust_payload_budget(tmp_path, monkeypat
 
     assert result["errors"] == []
     assert result["loose_sources_considered"] == 1
+    assert result["loose_sources_grace_prefiltered"] == 1
+    assert result["loose_sources_seen"] == (
+        result["loose_sources_considered"] + result["loose_sources_deferred"]
+        + result["loose_sources_grace_prefiltered"]
+    )
     assert result["sources_removed"] == 1
     assert result["skipped_by_reason"] == {"grace_pending": 1}
     assert recent.exists() and not old.exists()
@@ -877,6 +882,31 @@ def test_bounded_scan_rotates_past_permanent_nonterminal_prefix(tmp_path, monkey
     assert all(r["loose_sources_considered"] == 1 for r in results)
     assert all(r["errors"] == [] for r in results)
     assert first.exists() and second.exists() and not terminal.exists()
+
+
+def test_bounded_scan_makes_progress_after_inventory_shrinks(tmp_path, monkeypatch):
+    _, receipts, outbox, source_dir = configure(tmp_path, monkeypatch)
+    active = write_source(source_dir, "grabowski_task-a-active-a1.jsonl",
+                          [event("agent.run.started", "a")])
+    terminal_b = write_source(source_dir, "grabowski_task-b-terminal-a1.jsonl",
+                              [event("agent.run.completed", "b")])
+    terminal_c = write_source(source_dir, "grabowski_task-c-terminal-a1.jsonl",
+                              [event("agent.run.completed", "c")])
+    interval = coding_memory.COMPACTION_SCAN_INTERVAL_SECONDS
+    start = (int(datetime.now(timezone.utc).timestamp()) // (6 * interval) + 1) * 6 * interval
+    import_first(outbox, receipts)
+    results = [
+        coding_memory.compact_grabowski_outbox(
+            outbox_root=outbox, receipt_dir=receipts, grace_seconds=0,
+            max_sources=1, apply=True,
+            now=datetime.fromtimestamp(start + tick * interval, timezone.utc),
+        )
+        for tick in range(4)
+    ]
+    assert [r["sources_removed"] for r in results] == [0, 1, 0, 1]
+    assert all(r["loose_sources_considered"] == 1 for r in results)
+    assert all(r["errors"] == [] for r in results)
+    assert active.exists() and not terminal_b.exists() and not terminal_c.exists()
 
 
 def test_bundle_directory_fsync_failure_keeps_source(tmp_path, monkeypatch):
