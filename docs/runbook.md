@@ -47,7 +47,7 @@ Preparing or reviewing this gate performs no service, deployment, fleet, or secr
 
 ### Effects requiring separate approval
 
-Each effect below is a separate runtime action and requires its own explicit approval:
+Except for the expressly delegated fixed local compactor maintenance described below, each effect below is a separate runtime action and requires its own explicit approval:
 
 - `systemctl enable`, `systemctl start`, `systemctl restart`, or another user-service state change.
 - Installation or deployment of a unit file, runner, environment file, package, or repository revision.
@@ -97,6 +97,34 @@ Preparing or reviewing the rollback plan does not execute it. Rollback execution
 Receipts must bind the exact Git commit ID and SHA-256 hashes of installed or restored non-secret artifacts, together with target paths, non-secret metadata, command outcomes, unit state, process checks, and listener checks.
 
 For secret files, receipts may contain only paths and non-secret metadata. They must not contain tokens, secret values, environment-file contents, or hashes derived from secret contents.
+
+### Existing local outbox compactor maintenance
+
+The owner may explicitly delegate standing authority to the existing operator
+to install the reviewed `chronik-outbox-compact.service` and
+`chronik-outbox-compact.timer` on the existing local Chronik host, and to
+enable, start, stop, or disable only those two units. No per-run approval is
+needed under that delegation. This is the same bounded operation as the
+existing `compact-outbox --apply` CLI, not a new deployment authority.
+
+Use only the artifacts from a reviewed protected-main revision, the existing
+installed Chronik runtime and data paths, the existing writer/compaction lock,
+the 24-hour grace period, 256-source and 64 MiB limits, and native user systemd.
+Verify the unit contents and target paths, absence of another compactor
+schedule, runtime compatibility, and the existing import path before enabling.
+If the installed units differ unexpectedly or any required invariant fails,
+stop and resolve the discrepancy; do not overwrite a foreign configuration.
+
+After enabling, verify the loaded unit identity, enabled timer, actual service
+outcome, import confirmation, integrity, and measured execution cost. If the
+service fails, stop and disable this timer and restore only the previous unit
+files, or remove only files installed by this operation. Use existing systemd
+and import evidence; no separate approval record or scheduler is required.
+
+This delegation does not authorize secret handling, listener or port changes,
+fleet mutations, deployment of a different shared runtime, or modification of
+the existing import service. The general activation gate still applies to
+those effects.
 
 ## Related documents
 
