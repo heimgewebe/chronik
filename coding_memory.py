@@ -4060,14 +4060,14 @@ def _compact_grabowski_outbox_unlocked(
             ready_to_check.append(source)
             continue
         try:
-            metadata = source.lstat()
+            source_stat = source.lstat()
         except OSError:
             # Let the normal validation report unreadable/vanished sources.
             pass
         else:
             if (
-                stat.S_ISREG(metadata.st_mode)
-                and observed_ns - metadata.st_mtime_ns < grace_ns
+                stat.S_ISREG(source_stat.st_mode)
+                and observed_ns - source_stat.st_mtime_ns < grace_ns
             ):
                 skipped["grace_pending"] += 1
                 continue
