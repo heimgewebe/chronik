@@ -283,13 +283,27 @@ python tools/coding_memory.py \
   --grace-seconds 86400
 ```
 
-Jeder Aufruf betrachtet standardmäßig höchstens 256 lose Quellen und erzeugt
-höchstens 64 MiB Bundle-Bytes. Die Grenzen sind mit `--max-sources` und
-`--max-bytes` explizit enger oder weiter setzbar. Nicht betrachtete oder wegen
-der Bytegrenze zurückgestellte Quellen bleiben unverändert liegen und werden
-unter `loose_sources_deferred` beziehungsweise `skipped_by_reason` gezählt.
-Damit sind CPU-/Validierungsarbeit und das neu veröffentlichte Bundle pro Lauf
-begrenzt; wiederholte Apply-Läufe arbeiten deterministisch weiter.
+Jeder Aufruf validiert standardmäßig höchstens 256 lose Quellen vollständig
+und erzeugt höchstens 64 MiB Bundle-Bytes. Eine günstige Metadatenprüfung
+schließt reguläre Dateien innerhalb der Grace-Periode vor diesem Budget aus;
+die vorbereitete Dateiidentität und Grace-Periode werden weiterhin vollständig
+geprüft. Ein begrenztes, je nominalem 15-Minuten-Intervall rotierendes Fenster
+über die verbleibenden Quellen verhindert bei stabilem Bestand, dass alte
+nichtterminalisierte oder anderweitig ungeeignete Quellen spätere Kandidaten
+dauerhaft verdrängen, sofern aufeinanderfolgende nominale Intervalle erreicht
+werden. Ausgelassene Intervalle, manuelle Wiederholungen und ein veränderter
+Bestand können die Abdeckung verzögern. Es gibt keinen zusätzlichen
+persistenten Cursor.
+Die Grenzen sind mit `--max-sources` und `--max-bytes` explizit enger oder weiter
+setzbar. Nicht vollständig validierte Quellen außerhalb des Fensters werden
+unter `loose_sources_deferred`, Grace-Ausschlüsse und andere Rückstellungen
+unter `skipped_by_reason` gezählt. `loose_sources_grace_prefiltered` zählt die
+vorab aufgrund von Metadaten ausgeschlossenen Dateien; diese werden in diesem
+Lauf nicht auf Inhalt, Namen oder Terminalität geprüft. Die Summe aus
+`loose_sources_considered`, `loose_sources_deferred` und
+`loose_sources_grace_prefiltered` entspricht `loose_sources_seen`. Spätere
+Grace-Ausschlüsse sind bereits in `loose_sources_considered` enthalten.
+Die Quell- und Ledger-Effektprüfungen bleiben unverändert.
 
 Erst `--apply` erlaubt die Veröffentlichung eines Bundles und das anschließende
 Entfernen geeigneter loser Quellen. Der Import-Timer führt diese Kompaktierung
@@ -355,7 +369,7 @@ unter `skipped_by_reason` und meldet Fehler mit dem betroffenen Pfad.
 
 ### Publish-, Crash- und Race-Vertrag
 
-Der Import-Timer führt die Compaction nicht im Zwei-Minuten-Importpfad aus. Eine getrennte `chronik-outbox-compact.timer`-Unit plant sie alle 15 Minuten mit niedriger CPU-/I/O-Priorität. Pro Lauf gelten dieselben harten Standardgrenzen von 256 Quellen und 64 MiB; der Produzent und der Compactor teilen den bestehenden `.writer-compaction.lock`, sodass eine laufende Compaction keinen konkurrierenden Grabowski-Writer überschreibt. Die Unit ist nur ein deploybares Artefakt: Installation, Enable/Start und jede Änderung des Live-Runtimes bleiben an den separaten Runtime-Aktivierungsvertrag gebunden.
+Der Import-Timer führt die Compaction nicht im Zwei-Minuten-Importpfad aus. Eine getrennte `chronik-outbox-compact.timer`-Unit plant sie alle 15 Minuten mit niedriger CPU-/I/O-Priorität. Pro Lauf gelten dieselben harten Standardgrenzen von 256 Quellen und 64 MiB; der Produzent und der Compactor teilen den bestehenden `.writer-compaction.lock`, sodass eine laufende Compaction keinen konkurrierenden Grabowski-Writer überschreibt. Installation und Betrieb dieses festen lokalen Wartungstimers können gemäß dem eng begrenzten Wartungspfad in `docs/runbook.md` ausdrücklich dauerhaft delegiert werden; Änderungen des gemeinsamen Live-Runtimes und alle übrigen Runtime-Effekte bleiben an den separaten Aktivierungsvertrag gebunden.
 
 Der Apply-Pfad legt zuerst ein echtes, nicht verlinktes Bundleverzeichnis an
 und synchronisiert dessen Eintrag im Outbox-Verzeichnis. Danach veröffentlicht

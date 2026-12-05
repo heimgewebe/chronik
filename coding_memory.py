@@ -70,6 +70,8 @@ GRABOWSKI_STEADY_CHECKPOINT_FILENAME = "steady-import-checkpoint.v1.json"
 GRABOWSKI_STEADY_CHECKPOINT_SCHEMA = "chronik-grabowski-steady-import-checkpoint.v1"
 DEFAULT_COMPACTION_MAX_SOURCES = 256
 DEFAULT_COMPACTION_MAX_BYTES = 64 * 1024 * 1024
+# Nominal cadence of deploy/systemd/user/chronik-outbox-compact.timer.
+COMPACTION_SCAN_INTERVAL_SECONDS = 15 * 60
 
 
 def canonical_bytes(value: Any) -> bytes:
@@ -4048,15 +4050,47 @@ def _compact_grabowski_outbox_unlocked(
     source_dir = outbox_root.expanduser() / "grabowski" / "chronik-outbox"
     bundle_dir = source_dir / GRABOWSKI_BUNDLE_DIRNAME
     all_sources = sorted(source_dir.glob("*.jsonl")) if source_dir.is_dir() else []
-    sources = all_sources[:max_sources]
-    deferred_sources = len(all_sources) - len(sources)
     skipped: Counter[str] = Counter()
+    observed_ns = int(observed_at.timestamp() * 1_000_000_000)
+    grace_ns = grace_seconds * 1_000_000_000
+    # Grace-pending files must not consume the expensive payload-read budget.
+    # This is only an exclusion hint; prepared identity and grace are rechecked
+    # below under the existing writer/compaction lock before any deletion.
+    ready_to_check: list[Path] = []
+    grace_prefiltered = 0
+    for source in all_sources:
+        if not grace_ns:
+            ready_to_check.append(source)
+            continue
+        try:
+            source_stat = source.lstat()
+        except OSError:
+            # Let the normal validation report unreadable/vanished sources.
+            pass
+        else:
+            if (
+                stat.S_ISREG(source_stat.st_mode)
+                and observed_ns - source_stat.st_mtime_ns < grace_ns
+            ):
+                skipped["grace_pending"] += 1
+                grace_prefiltered += 1
+                continue
+        ready_to_check.append(source)
+    # Rotate a bounded circular window each nominal timer interval. Permanently
+    # ineligible old files cannot pin the scan to a single lexical prefix.
+    # No durable cursor or second source of truth is required.
+    if len(ready_to_check) > max_sources:
+        offset = (
+            int(observed_at.timestamp()) // COMPACTION_SCAN_INTERVAL_SECONDS * max_sources
+        ) % len(ready_to_check)
+        sources = (ready_to_check[offset:] + ready_to_check[:offset])[:max_sources]
+    else:
+        sources = ready_to_check
+    deferred_sources = len(ready_to_check) - len(sources)
     errors: list[dict[str, str]] = []
     candidates: list[dict[str, Any]] = []
     eligible: list[dict[str, Any]] = []
     eligible_bytes = 0
-    observed_ns = int(observed_at.timestamp() * 1_000_000_000)
-    grace_ns = grace_seconds * 1_000_000_000
     for source in sources:
         try:
             prepared = _prepare_grabowski_outbox_source(
@@ -4135,6 +4169,7 @@ def _compact_grabowski_outbox_unlocked(
         "loose_sources_seen": len(all_sources),
         "loose_sources_considered": len(sources),
         "loose_sources_deferred": deferred_sources,
+        "loose_sources_grace_prefiltered": grace_prefiltered,
         "eligible_sources": len(eligible),
         "eligible_events": sum(len(item["events"]) for item in eligible),
         "eligible_source_bytes": sum(len(item["raw"]) for item in eligible),
