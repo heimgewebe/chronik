@@ -86,6 +86,7 @@ def test_outbox_compaction_units_are_bounded_and_hardened():
     timer = (ROOT / "deploy" / "systemd" / "user" / "chronik-outbox-compact.timer").read_text(encoding="utf-8")
 
     assert "compact-outbox" in service
+    assert "ExecStart=%h/.local/lib/chronik/runtime-python/bin/python3 " in service
     assert "--grace-seconds 86400" in service
     assert "--max-sources 256" in service
     assert "--max-bytes 67108864" in service
