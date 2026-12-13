@@ -54,6 +54,8 @@ OUTBOX_SUMMARY_KEYS = (
     "delta_fast_path",
     "elapsed_seconds",
     "knowledge_verified",
+    "knowledge_outbox_source_count",
+    "knowledge_ledger_record_count",
     "knowledge_imported",
     "knowledge_pending",
     "knowledge_error_count",
@@ -324,6 +326,8 @@ def main(argv=None):
                         data_path,
                     )
                     result["knowledge_verified"] = knowledge["verified"]
+                    result["knowledge_outbox_source_count"] = knowledge["requested"]
+                    result["knowledge_ledger_record_count"] = knowledge["ledger_snapshot"]["record_count"]
                     result["knowledge_imported"] = knowledge["imported"]
                     result["knowledge_pending"] = knowledge["pending"]
                     result["knowledge_error_count"] = len(knowledge["errors"])
@@ -337,6 +341,8 @@ def main(argv=None):
                     result["knowledge_errors"] = len(knowledge["errors"])
                 except (OSError, ValueError, coding_memory.storage.StorageError) as exc:
                     result["knowledge_verified"] = 0
+                    result["knowledge_outbox_source_count"] = None
+                    result["knowledge_ledger_record_count"] = None
                     result["knowledge_imported"] = 0
                     result["knowledge_pending"] = None
                     result["knowledge_error_count"] = 1

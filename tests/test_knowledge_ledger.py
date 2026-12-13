@@ -352,6 +352,8 @@ def test_existing_outbox_import_surfaces_knowledge_error(paths, tmp_path,
     assert output["knowledge_error_count"] == 1
     assert output["error_count"] == 1
     assert output["knowledge_pending"] is None
+    assert output["knowledge_outbox_source_count"] is None
+    assert output["knowledge_ledger_record_count"] is None
 
 def test_import_more_than_budget_makes_progress_across_cycles(paths):
     data, outbox = paths
@@ -421,6 +423,10 @@ def test_real_timer_entrypoint_imports_knowledge_without_monkeypatch(paths, tmp_
     data, _ = paths
     state = tmp_path / "whole-state"
     root = state / "grabowski" / "chronik-outbox"
+    historical = event("timer:historical-other-outbox")
+    other_outbox = tmp_path / "historical-outbox"
+    k.capture(historical, other_outbox)
+    assert k.import_pending(other_outbox, data)["imported"] == 1
     wanted = event("timer:actual-entrypoint")
     k.capture(wanted, root)
     tool = Path(__file__).parents[1] / "tools" / "coding_memory.py"
@@ -431,12 +437,18 @@ def test_real_timer_entrypoint_imports_knowledge_without_monkeypatch(paths, tmp_
     summary = json.loads(first.stdout)
     assert summary["knowledge_imported"] == 1
     assert summary["knowledge_verified"] == 1
+    assert summary["knowledge_outbox_source_count"] == 1
+    assert summary["knowledge_ledger_record_count"] == 2
+    assert summary["knowledge_pending"] == 0
     assert summary["knowledge_error_count"] == 0
     assert k.get(wanted["event_id"])["found"]
     second = subprocess.run(cmd, check=True, capture_output=True, text=True)
     summary2 = json.loads(second.stdout)
     assert summary2["knowledge_imported"] == 0
     assert summary2["knowledge_verified"] == 1
+    assert summary2["knowledge_outbox_source_count"] == 1
+    assert summary2["knowledge_ledger_record_count"] == 2
+    assert summary2["knowledge_pending"] == 0
     assert k.coverage(root, data)["pending"] == []
 
 
