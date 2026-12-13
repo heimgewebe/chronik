@@ -47,7 +47,7 @@ Preparing or reviewing this gate performs no service, deployment, fleet, or secr
 
 ### Effects requiring separate approval
 
-Except for the expressly delegated fixed local compactor maintenance described below, each effect below is a separate runtime action and requires its own explicit approval:
+Except for the expressly owner-delegated fixed local compactor maintenance and compatible local outbox runtime release updates described below, each effect below is a separate runtime action and requires its own explicit approval:
 
 - `systemctl enable`, `systemctl start`, `systemctl restart`, or another user-service state change.
 - Installation or deployment of a unit file, runner, environment file, package, or repository revision.
@@ -132,6 +132,67 @@ This delegation does not authorize secret handling, listener or port changes,
 fleet mutations, deployment of a different shared runtime, or modification of
 the existing import service. The general activation gate still applies to
 those effects.
+
+### Existing local outbox runtime release convergence
+
+The owner may explicitly delegate standing authority to Grabowski, the
+existing operator, for compatible updates of the already deployed local
+Chronik CLI release on the existing Heim-PC host. Record that delegation in
+the existing revision-bound Bureau rollout task; this runbook alone does
+not grant it, and publication of a task or merge of a PR does not grant
+deployment authority. Once the owner has delegated this fixed scope, no
+additional per-revision approval conversation is required for an update
+within it. The exact release and live resource admission remain mandatory.
+
+The delegated effects are limited to staging a reviewed protected-main Git
+export under `~/.local/lib/chronik/releases/<commit>`, atomically replacing
+`~/.local/lib/chronik/current` with that exact release, and restoring the
+previous release and timer state on failure. Only the existing local
+`chronik-outbox-import` and `chronik-outbox-compact` services and timers
+may be temporarily quiesced and restored to their captured state. Do not
+change their unit files, the installed interpreter, dependency environment,
+writer/compaction lock, retention policy, data paths or service identities.
+No listener activation, port change, new service, secret access, fleet
+mutation, destructive cleanup, migration or privilege expansion is
+delegated. Any change outside these boundaries still requires the general
+activation gate. Incompatible releases or uncertain compatibility are not
+eligible for this delegation.
+
+Before any effect, verify fresh protected-main identity and required checks,
+clean source and complete hash-bound non-secret export, installed interpreter
+compatibility with the release, actual current target and previous artifact
+integrity, existing unit identities, timer states, data paths and the
+rollback target. Use the existing Grabowski resource admission covering the
+release paths and both outbox consumers; reconcile any concurrent direct CLI
+use, allow active services to finish normally, and use the existing writer
+lock and native systemd coordination rather than creating another scheduler
+or lock authority. Stop before replacing current if the exact preimage,
+resource admission, absence of overlapping activity or rollback path cannot
+be established. Never kill a running importer to manufacture quiescence.
+
+Stage without modifying the previous release or any ledger. Verify the
+staged regular files against the Git export and atomically compare the
+current symlink against its captured preimage before switching it. Never
+overwrite an unexpected release directory or symlink. Restore the original
+timer states; do not enable previously disabled services. Verify installed
+bytes, current target, exact unit and timer identities, actual regular
+import and the required canonical capture/import/get readback with useful
+non-secret evidence, and ledger integrity. Reuse existing isolated
+compatibility evidence for the same source/interpreter where applicable;
+never treat a successful build, a merge or a timer state alone as production
+acceptance. On a failed readback or identity check, perform the delegated
+CAS rollback only if the expected deployed preimage still matches, restore
+the captured timer states and verify the previous release and ledger
+without discarding imported data. An uncertain effect or foreign change
+requires readback and reconciliation, not a blind retry.
+
+Reuse the existing Bureau rollout receipt, Grabowski lease/readback and
+Chronik import evidence. Bind the concrete source, export hash, old and new
+release identities, interpreter, resource admission, exact effects, timer
+states, rollback preimage and actual verification results. No separate
+approval registry, new deployment service or per-release TaskSpec is needed
+for subsequent eligible updates; the existing owner delegation is
+revocable and must not be inferred for any other host, path or operation.
 
 ## Related documents
 

@@ -10,7 +10,7 @@ Chronik is the append-only event ledger and historical evidence axis for the ope
 - Do not add worker control, queue dispatch, GitHub mutation, service restart, deploy, or fleet mutation paths here.
 - Do not manually edit generated JSONL ledger files. Add fixtures or tests instead.
 - Do not copy development token values into persistent service configuration.
-- Runtime activation of the listening user service requires an explicit separate approval gate. The existing bounded local outbox-compaction timer has only the narrowly delegated maintenance path in docs/runbook.md; this does not authorize runtime, secret, or fleet changes.
+- Runtime activation of the listening user service requires an explicit separate approval gate. Existing local outbox compactor maintenance and compatible local outbox CLI release updates may use only the expressly owner-delegated, bounded paths in `docs/runbook.md`. The general activation gate still applies outside those paths; neither authorizes listener activation, secret or fleet changes.
 
 ## Expected checks
 
