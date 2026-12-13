@@ -118,7 +118,15 @@ infer success from a write response alone.
 `import-outbox` command now imports both the technical `agent.ledger`
 and semantic `knowledge.ledger` during the same timer cycle.
 Counters and errors appear in the existing bounded journal summary; no new
-worker or timer is needed. Production availability depends on the actually installed Chronik release; a
+worker or timer is needed. The summary distinguishes the source count
+(`knowledge_outbox_source_count`, files considered by this import), the
+verified source count (`knowledge_verified`), and the complete committed
+ledger count (`knowledge_ledger_record_count`, final snapshot). Historical
+entries from other or no-longer-retained sources can make the ledger count
+larger than the outbox count. The difference is not a pending/error count;
+use `knowledge_pending` and `knowledge_error_count` for delivery status. If
+the knowledge importer fails before returning its receipt, the two new
+counts are null rather than implying an empty ledger or outbox. Production availability depends on the actually installed Chronik release; a
 source checkout is not deployment evidence. Grabowski terminalization still needs a
 semantically justified capture signal; ChatGPT cannot capture new threads
 automatically through the mere existence of a plugin instruction.
