@@ -755,3 +755,47 @@ def test_subject_before_limit_and_bound_knowledge_cursor(paths):
     k.import_pending(outbox, data)
     with pytest.raises(ValueError, match="cursor"):
         k.search(repo=repo, cursor=first["next_cursor"])
+
+
+def test_idle_import_rechecks_bytes_but_decodes_once(paths, monkeypatch):
+    data, outbox = paths
+    k.capture(event(), outbox)
+    initial = k.import_pending(outbox, data)
+    reads, decodes = [], []
+    read, decode = storage.read_domain_snapshot, k._decode_ledger
+
+    def observe(domain):
+        reads.append(domain)
+        return read(domain)
+
+    def parse(raw):
+        decodes.append(len(raw))
+        return decode(raw)
+
+    monkeypatch.setattr(storage, "read_domain_snapshot", observe)
+    monkeypatch.setattr(k, "_decode_ledger", parse)
+    again = k.import_pending(outbox, data)
+    assert again["ledger_snapshot"] == initial["ledger_snapshot"]
+    assert again["verified"] == 1 and again["imported"] == 0
+    assert reads == [k.DOMAIN, k.DOMAIN] and len(decodes) == 1
+
+
+@pytest.mark.parametrize("change", ["append", "damage", "removed", "replaced"])
+def test_idle_import_revalidates_changed_final_bytes(paths, monkeypatch, change):
+    data, outbox = paths
+    k.capture(event(), outbox)
+    k.import_pending(outbox, data)
+    initial = storage.read_domain_snapshot(k.DOMAIN)
+    extra = (k._line(event("analysis:2")) + "\n").encode()
+    replacement = (k._line(event(statement="Another explanation for the same key.")) + "\n").encode()
+    final = {"append": initial + extra, "damage": initial + b"{}\n",
+             "removed": b"", "replaced": replacement}[change]
+    samples = iter((initial, final))
+    monkeypatch.setattr(storage, "read_domain_snapshot", lambda domain: next(samples))
+    if change == "append":
+        result = k.import_pending(outbox, data)
+        assert result["ledger_snapshot"]["record_count"] == 2
+        assert result["ledger_snapshot"]["sha256"] == k.digest(final)
+    else:
+        with pytest.raises(ValueError, match="invalid committed|verified knowledge changed"):
+            k.import_pending(outbox, data)
