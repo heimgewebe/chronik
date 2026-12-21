@@ -78,11 +78,25 @@ deterministically from `source` and `record_key`):
 }
 ```
 
-Search selectors are AND-combined: `--repo`, `--host`, `--component`
-(exact `subject.component`), `--knowledge-type`, `--epistemic-status`,
-`--keyword`, and the inclusive, timezone-aware `--since`/`--until` window.
-`--current-only` hides events superseded by a newer event and reports their
-number as `hidden_superseded`; the history itself is unchanged.
+Search applies all selectors before limiting the page. Use `--repo` with
+`--pr-number` to avoid collisions between repositories. Additional exact filters
+are `--task-id`, `--service`, `--host`, `--component` (subject), `--knowledge-type`
+and `--epistemic-status`. Literal `--keyword` searches statements and evidence
+references. The timezone-aware `--since` and `--until` bounds are inclusive.
+Pass `next_cursor` back via `--cursor` with unchanged filters. A changed
+snapshot requires a fresh first page. A cursor confers no authority.
+
+Search and exact get expose incoming `refuted_by`, `superseded_by`, `amended_by`
+and `confirmed_by` IDs across the whole snapshot. `--current-only` excludes
+claims marked superseded or refuted and claims targeted by either relation,
+even outside the selected window. A later dispute does not silently revive a
+claim. Inspect both statements by ID for partial corrections. Supersession
+takes precedence for the disjoint hidden counts. Confirmation and amendment
+keep both statements visible. A current entry is still historical evidence.
+
+For durable knowledge, lead with the decision or finding and its limits.
+Prefer explicit relations to a repeated progress report. Keep private details
+and credentials out of statements, including when a source is local.
 
 `get` exits with status 3 when the event is not in the committed ledger
 (`"found": false`), so callers cannot mistake absence for a verified import.

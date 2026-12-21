@@ -708,3 +708,50 @@ def test_cli_get_missing_event_exits_nonzero(paths):
         capture_output=True, text=True)
     assert result.returncode == 3
     assert json.loads(result.stdout)["found"] is False
+
+
+def test_current_uses_counterevidence_outside_query(paths):
+    data, outbox = paths
+    old = event("old:confirmed")
+    ref = event("counter", knowledge_type="refutation",
+                relations=[{"type": "refutes", "event_id": old["event_id"]}])
+    amended = event("amended", relations=[{"type": "amends", "event_id": old["event_id"]}])
+    retired = event("retired", knowledge_type="decision", epistemic_status="superseded")
+    for e in (old, ref, amended, retired):
+        k.capture(e, outbox)
+    k.import_pending(outbox, data)
+    assert k.get(old["event_id"])["refuted_by"] == [ref["event_id"]]
+    result = k.search(knowledge_type="root_cause", epistemic_status="confirmed", current_only=True)
+    assert result["hidden_refuted"] == 1
+    assert [r["event"] for r in result["events"]] == [amended]
+    assert not k.search(knowledge_type="decision", current_only=True)["events"]
+    history = k.search(knowledge_type="root_cause")
+    hit = next(r for r in history["events"] if r["event"] == old)
+    assert hit["amended_by"] == [amended["event_id"]]
+    assert hit["refuted_by"] == [ref["event_id"]]
+
+
+def test_subject_before_limit_and_bound_knowledge_cursor(paths):
+    data, outbox = paths
+    for i in range(23):
+        e = event(f"pr:{i}")
+        e["subject"].update(pr_number=315+i, task_id=f"task-{i}", service="reader")
+        e["ts"] = f"2026-11-{i+1:02d}T00:00:00Z"
+        k.capture(e, outbox)
+    k.import_pending(outbox, data)
+    repo = "heimgewebe/chronik"
+    exact = k.search(repo=repo, pr_number=315, service="reader", task_id="task-0", limit=1)
+    assert exact["matching_count"] == 1
+    assert not k.search(repo=repo, pr_number=315, task_id="task-1")["events"]
+    with pytest.raises(ValueError):
+        k.search(pr_number=315)
+    first = k.search(repo=repo)
+    second = k.search(repo=repo, cursor=first["next_cursor"])
+    assert second["returned"] == 3 and not second["has_more"]
+    assert len({r["event"]["event_id"] for r in first["events"] + second["events"]}) == 23
+    with pytest.raises(ValueError, match="cursor"):
+        k.search(repo=repo, current_only=True, cursor=first["next_cursor"])
+    k.capture(event("pr:new"), outbox)
+    k.import_pending(outbox, data)
+    with pytest.raises(ValueError, match="cursor"):
+        k.search(repo=repo, cursor=first["next_cursor"])

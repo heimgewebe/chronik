@@ -1,14 +1,26 @@
 # chronik
 
-## Operator ecosystem correction
+Chronik bewahrt historische Belege als JSON Lines. Das
+[Laufjournal](docs/chronik/agent-recall.md) enthält ausgewählte Ausführungen.
+Das [Wissensjournal](docs/chronik/knowledge-ledger-v1.md) hält Ursachen,
+Widerlegungen, Entscheidungen und Reparaturen fest. Beide bleiben historische
+Quellen. Prüfe für aktuelle Entscheidungen Git, Bureau und die laufenden Dienste.
 
-Chronik is the append-only event ledger and historical evidence axis in the new operator ecosystem. It stores, validates and renders events; it does not trigger tasks or make orchestration decisions. Plexer may deliver bounded operational events to `POST /v1/ingest?domain=agent.ledger`. Grabowski task-local export is selective: failed, timed_out and outcome_unknown are automatically recorded since grabowski PR #1717; normal starts, successes and ordinary cancellations remain opt-in. Bureau, Leitstand and semantAH may consume Chronik data only through explicit consumer gates.
+Auf dem Heim-PC importiert der lokale Timer beide Journale aus der Outbox.
+Die Kompaktierung und der Import koordinieren sich über die bestehende
+Dateisperre. Der SQLite-Index ist rekonstruierbar. Der lokale Betrieb benötigt
+keinen HTTP-Listener. Siehe [Betrieb und Rollback](docs/runbook.md).
 
-This correction supersedes older text that frames Chronik mainly as a small standalone ingest service or as only a hausKI client target.
+Grabowski exportiert Fehler, Zeitüberschreitungen und unklare Ergebnisse
+automatisch seit PR #1717. Normale Starts, Erfolge und reguläre Abbrüche
+sind optional. Aus deren Häufigkeit folgt keine allgemeine Erfolgsquote.
+Chronik startet keine Aufgaben. Bureau, Leitstand und semantAH benötigen
+eine explizite Freigabe als Verbraucher.
 
-`chronik` stellt einen sehr kleinen HTTP-Ingest-Dienst bereit, der strukturierte Ereignisse
-als JSON entgegennimmt und domain-spezifisch in JSON Lines Dateien ablegt. Die Anwendung ist in
-FastAPI implementiert und lässt sich lokal oder in Codespaces betreiben.
+## Optionaler HTTP-Ingest
+
+Plexer kann begrenzte Ereignisse über FastAPI an
+`POST /v1/ingest?domain=agent.ledger` liefern.
 
 - **API-Spezifikation:** siehe `docs/openapi.yaml`.
 - `POST /v1/ingest` ist der kanonische Schreibendpunkt; die frühere domainspezifische Ingest-Route wurde nach Ablauf ihrer Deprecation-Frist entfernt.

@@ -2259,3 +2259,41 @@ def test_legacy_path_only_receipt_is_reused_for_a_single_generation(tmp_path, mo
     assert repeated["errors"] == []
     assert repeated["receipts_written"] == 0
     assert repeated["receipts_reused"] == 1
+
+
+@pytest.mark.parametrize("fast", [False, True])
+def test_import_excludes_compactor_from_inventory_through_source_read(tmp_path, monkeypatch, fast):
+    import fcntl
+
+    _, receipts, root = configure(tmp_path, monkeypatch)
+    src = write_outbox(root, [event("agent.run.completed", "a")])
+    lock = src.parent / coding_memory.GRABOWSKI_WRITER_COMPACTION_LOCK_FILENAME
+    lock.touch(mode=0o600)
+    glob = Path.glob
+    observed = []
+
+    def competing_compactor(directory, pattern, *args, **kwargs):
+        files = list(glob(directory, pattern, *args, **kwargs))
+        if directory == src.parent and pattern == "*.jsonl":
+            with lock.open("rb") as fd:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            observed.append(src in files)
+        return iter(files)
+
+    monkeypatch.setattr(Path, "glob", competing_compactor)
+    result = coding_memory.import_grabowski_outbox(
+        outbox_root=root, receipt_dir=receipts, allow_steady_fast_path=fast)
+    assert observed and all(observed)
+    assert not result["errors"]
+    with lock.open("rb") as fd:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_import_rejects_replaced_compaction_lock(tmp_path, monkeypatch):
+    _, receipts, root = configure(tmp_path, monkeypatch)
+    src = write_outbox(root, [event("agent.run.completed", "a")])
+    lock = src.parent / coding_memory.GRABOWSKI_WRITER_COMPACTION_LOCK_FILENAME
+    lock.symlink_to(src)
+    with pytest.raises(OSError):
+        coding_memory.import_grabowski_outbox(outbox_root=root, receipt_dir=receipts)

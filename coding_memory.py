@@ -3300,6 +3300,20 @@ def import_grabowski_outbox(
     receipt_dir: Path,
     allow_steady_fast_path: bool = False,
 ) -> dict[str, Any]:
+    # Inventory and source reads must observe the same compaction epoch.
+    # Older, static outboxes do not have a writer lock. Never create it here.
+    source_dir = outbox_root.expanduser() / "grabowski" / "chronik-outbox"
+    with _grabowski_reader_compaction_lock(source_dir) as lock:
+        return _import_grabowski_snapshot(
+            outbox_root=outbox_root, receipt_dir=receipt_dir,
+            allow_steady_fast_path=allow_steady_fast_path, compaction_locked=lock is not None,
+        )
+
+
+def _import_grabowski_snapshot(
+    *, outbox_root: Path, receipt_dir: Path, allow_steady_fast_path: bool,
+    compaction_locked: bool,
+) -> dict[str, Any]:
     import_started_ns = time.perf_counter_ns()
     phase_ns: Counter[str] = Counter()
     counters: Counter[str] = Counter()
@@ -3432,7 +3446,7 @@ def import_grabowski_outbox(
         ):
             compaction_delta_result = None
             try:
-                with _grabowski_reader_compaction_lock(source_dir):
+                if compaction_locked:
                     compaction_delta_result = _try_checkpoint_compaction_delta_import(
                         checkpoint=prior_steady_checkpoint,
                         current_identity=delta_candidate_identity,
@@ -3929,7 +3943,11 @@ def _grabowski_reader_compaction_lock(source_dir: Path):
     flags = os.O_RDONLY | os.O_CLOEXEC
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
-    descriptor = os.open(lock_path, flags)
+    try:
+        descriptor = os.open(lock_path, flags)
+    except FileNotFoundError:
+        yield None
+        return
     try:
         file_stat = os.fstat(descriptor)
         if (
