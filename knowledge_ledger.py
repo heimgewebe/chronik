@@ -263,7 +263,10 @@ def _read_outbox(path: Path) -> dict[str, Any]:
 
 
 def _read_ledger() -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
-    raw = storage.read_domain_snapshot(DOMAIN)
+    return _decode_ledger(storage.read_domain_snapshot(DOMAIN))
+
+
+def _decode_ledger(raw: bytes) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     ledger: dict[str, dict[str, Any]] = {}
     for line in raw.splitlines():
         try:
@@ -413,7 +416,7 @@ def import_pending(outbox_root: Path, data_dir: Path,
         # Previous importer attempts may have left readable but unsynced bytes.
         # Re-establish durability before treating existing IDs as verified.
         storage.ensure_domain_durable(DOMAIN)
-    ledger, _ = _read_ledger()
+    ledger, snapshot = _read_ledger()
     imported = already_present = verified = 0
     # Only new/uncertain ledger writes use the per-cycle import budget.
     # Retained already-imported source records must not starve later entries.
@@ -469,7 +472,13 @@ def import_pending(outbox_root: Path, data_dir: Path,
             errors.append({"event_id": path.stem, "error": type(exc).__name__})
         except (OSError, ValueError) as exc:
             errors.append({"event_id": path.stem, "error": type(exc).__name__})
-    _, snapshot = _read_ledger()
+    # Always reacquire a coherent committed snapshot. Reuse validation only
+    # within this invocation and only when no write was attempted.
+    final_raw = storage.read_domain_snapshot(DOMAIN)
+    if new_attempts or digest(final_raw) != snapshot["sha256"]:
+        final_events, snapshot = _decode_ledger(final_raw)
+        if any(final_events.get(key) != ledger[key] for key in verified_event_ids):
+            raise ValueError("verified knowledge changed before final snapshot")
     return {
         "schema_version": "chronik-knowledge-import-receipt.v1",
         "requested": len(paths), "processed": verified + len(errors),

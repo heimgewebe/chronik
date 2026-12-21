@@ -145,6 +145,11 @@ source checkout is not deployment evidence. Grabowski terminalization still need
 semantically justified capture signal; ChatGPT cannot capture new threads
 automatically through the mere existence of a plugin instruction.
 
+Each import reads the committed knowledge ledger again before reporting its
+snapshot. With no attempted write and an identical digest it reuses validation
+from the same call. Any change or write attempt triggers full validation.
+Previously verified sources must still match. No checkpoint is persisted.
+
 `coverage` audits only entries already visible in its outbox. It does not
 prove that every user statement or task produced a record; sources outside
 the tracked workflow remain `not_audited`.
