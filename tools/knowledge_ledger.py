@@ -63,6 +63,10 @@ def main(argv=None) -> int:
     search = commands.add_parser("search")
     search.add_argument("--repo")
     search.add_argument("--host")
+    search.add_argument("--pr-number", type=int)
+    search.add_argument("--task-id")
+    search.add_argument("--service")
+    search.add_argument("--cursor")
     search.add_argument("--knowledge-type")
     search.add_argument("--epistemic-status")
     search.add_argument("--keyword")
@@ -70,7 +74,7 @@ def main(argv=None) -> int:
     search.add_argument("--since", help="ISO-8601 lower bound for ts (inclusive)")
     search.add_argument("--until", help="ISO-8601 upper bound for ts (inclusive)")
     search.add_argument("--current-only", action="store_true",
-                        help="hide events superseded by a newer event")
+                        help="exclude superseded and refuted claims across the snapshot")
     search.add_argument("--limit", type=int, default=20)
     lookup = commands.add_parser("get")
     lookup.add_argument("--event-id", required=True)
@@ -99,7 +103,8 @@ def main(argv=None) -> int:
                 result = knowledge.get(args.event_id)
             else:
                 result = knowledge.search(
-                    repo=args.repo, host=args.host,
+                    repo=args.repo, host=args.host, pr_number=args.pr_number,
+                    task_id=args.task_id, service=args.service, cursor=args.cursor,
                     knowledge_type=args.knowledge_type,
                     epistemic_status=args.epistemic_status,
                     keyword=args.keyword, component=args.component,

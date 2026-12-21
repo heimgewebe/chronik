@@ -283,6 +283,26 @@ def _read_ledger() -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     }
 
 
+def _incoming(ledger: dict[str, dict[str, Any]]) -> dict[str, dict[str, list[str]]]:
+    """Resolve counterevidence across the snapshot, even outside the selected page."""
+    links: dict[str, dict[str, list[str]]] = {}
+    for event in ledger.values():
+        for edge in event["relations"]:
+            target = links.setdefault(edge["event_id"], {})
+            target.setdefault(edge["type"], []).append(event["event_id"])
+    for groups in links.values():
+        for ids in groups.values():
+            ids.sort(key=lambda i: (_timestamp(ledger[i]["ts"]), i), reverse=True)
+    return links
+
+
+def _context(event_id: str, links: dict[str, dict[str, list[str]]]) -> dict[str, list[str]]:
+    incoming = links.get(event_id, {})
+    return {name: incoming.get(edge, []) for name, edge in (
+        ("superseded_by", "supersedes"), ("refuted_by", "refutes"),
+        ("amended_by", "amends"), ("confirmed_by", "confirms"))}
+
+
 def get(event_id: str) -> dict[str, Any]:
     if not isinstance(event_id, str) or not SHA.fullmatch(event_id):
         raise ValueError("invalid event ID")
@@ -291,11 +311,7 @@ def get(event_id: str) -> dict[str, Any]:
     return {
         "found": event is not None, "event_id": event_id, "event": event,
         "ledger_snapshot": snapshot, "historical_only": True,
-        "superseded_by": [
-            newer["event_id"] for newer in ledger.values()
-            if any(r["type"] == "supersedes" and r["event_id"] == event_id
-                   for r in newer["relations"])
-        ],
+        **_context(event_id, _incoming(ledger)),
     }
 
 
@@ -303,14 +319,13 @@ def search(*, repo: str | None = None, host: str | None = None,
            knowledge_type: str | None = None, epistemic_status: str | None = None,
            keyword: str | None = None, component: str | None = None,
            since: str | None = None, until: str | None = None,
+           pr_number: int | None = None, task_id: str | None = None,
+           service: str | None = None, cursor: str | None = None,
            current_only: bool = False, limit: int = 20) -> dict[str, Any]:
-    """Bounded historical recall; requires at least one selector.
-
-    ``current_only`` hides events that a newer event supersedes; it never
-    deletes history and the hidden count is reported.
-    """
-    if not any((repo, host, knowledge_type, epistemic_status, keyword,
-                component, since, until)):
+    """Exact selectors precede paging. Current is conservative, never proof of live state."""
+    subject = {"repo": repo, "host": host, "component": component,
+               "pr_number": pr_number, "task_id": task_id, "service": service}
+    if not (any(subject.values()) or any((knowledge_type, epistemic_status, keyword, since, until))):
         raise ValueError("knowledge search needs at least one selector")
     since_at = _timestamp(since) if since is not None else None
     until_at = _timestamp(until) if until is not None else None
@@ -320,54 +335,59 @@ def search(*, repo: str | None = None, host: str | None = None,
         raise ValueError("current_only must be boolean")
     if type(limit) is not int or not 1 <= limit <= 20:
         raise ValueError("knowledge search limit must be between 1 and 20")
-    for name, value in (("repo", repo), ("host", host), ("keyword", keyword),
-                        ("component", component)):
-        if value is not None:
+    if pr_number is not None and (type(pr_number) is not int or pr_number < 1 or not repo):
+        raise ValueError("positive pr_number requires repo")
+    for name, value in {**subject, "keyword": keyword}.items():
+        if name != "pr_number" and value is not None:
             _text(value, 200, name)
     if knowledge_type is not None and knowledge_type not in TYPES:
         raise ValueError("unsupported knowledge type")
     if epistemic_status is not None and epistemic_status not in STATES:
         raise ValueError("unsupported epistemic status")
     ledger, snapshot = _read_ledger()
+    links = _incoming(ledger)
+    binding = digest(canonical([snapshot["sha256"], subject, knowledge_type,
+                                epistemic_status, keyword, since, until, current_only]))
+    start = 0
+    if cursor is not None:
+        if not isinstance(cursor, str) or not re.fullmatch(binding + r":[1-9][0-9]{0,9}", cursor):
+            raise ValueError("invalid or stale knowledge cursor")
+        start = int(cursor.split(":")[1])
     matching = [
         event for event in ledger.values()
-        if (repo is None or event["subject"].get("repo") == repo)
-        and (component is None or event["subject"].get("component") == component)
+        if all(v is None or event["subject"].get(k) == v for k, v in subject.items())
         and (since_at is None or _timestamp(event["ts"]) >= since_at)
         and (until_at is None or _timestamp(event["ts"]) <= until_at)
-        and (host is None or event["subject"].get("host") == host)
         and (knowledge_type is None or event["knowledge_type"] == knowledge_type)
         and (epistemic_status is None or event["epistemic_status"] == epistemic_status)
         and (keyword is None or keyword.casefold() in (
             event["statement"] + " " + " ".join(event["evidence_refs"])
         ).casefold())
     ]
-    matching.sort(key=lambda event: (_timestamp(event["ts"]), event["event_id"]), reverse=True)
-    successors: dict[str, list[str]] = {}
-    for event in ledger.values():
-        for relation in event["relations"]:
-            if relation["type"] == "supersedes":
-                successors.setdefault(relation["event_id"], []).append(event["event_id"])
-    for event_ids in successors.values():
-        event_ids.sort(
-            key=lambda event_id: (_timestamp(ledger[event_id]["ts"]), event_id),
-            reverse=True,
-        )
-    hidden_superseded = 0
+    hidden_superseded = hidden_refuted = 0
     if current_only:
-        before = len(matching)
-        matching = [e for e in matching if e["event_id"] not in successors]
-        hidden_superseded = before - len(matching)
+        kept = []
+        for event in matching:
+            edges = links.get(event["event_id"], {})
+            if "supersedes" in edges or event["epistemic_status"] == "superseded":
+                hidden_superseded += 1
+            elif "refutes" in edges or event["epistemic_status"] == "refuted":
+                hidden_refuted += 1
+            else:
+                kept.append(event)
+        matching = kept
+    matching.sort(key=lambda event: (_timestamp(event["ts"]), event["event_id"]), reverse=True)
+    if start and start >= len(matching):
+        raise ValueError("knowledge cursor past end")
+    page = matching[start:start + limit]
+    end = start + len(page)
     return {
         "schema_version": "chronik-knowledge-search.v1",
         "historical_only": True, "matching_count": len(matching),
-        "hidden_superseded": hidden_superseded,
-        "returned": min(len(matching), limit),
-        "has_more": len(matching) > limit,
-        "events": [
-            {"event": value, "superseded_by": successors.get(value["event_id"], [])}
-            for value in matching[:limit]
-        ],
+        "hidden_superseded": hidden_superseded, "hidden_refuted": hidden_refuted,
+        "returned": len(page), "has_more": end < len(matching),
+        "next_cursor": f"{binding}:{end}" if end < len(matching) else None,
+        "events": [{"event": e, **_context(e["event_id"], links)} for e in page],
         "ledger_snapshot": snapshot,
         "does_not_establish": ["current_git_state", "current_runtime_state",
                                "task_completion", "unrecorded_knowledge"],
