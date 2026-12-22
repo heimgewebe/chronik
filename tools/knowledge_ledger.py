@@ -75,6 +75,8 @@ def main(argv=None) -> int:
     search.add_argument("--until", help="ISO-8601 upper bound for ts (inclusive)")
     search.add_argument("--current-only", action="store_true",
                         help="exclude superseded and refuted claims across the snapshot")
+    search.add_argument("--include-routine", action="store_true",
+                        help="also return automatic task lifecycle notes")
     search.add_argument("--limit", type=int, default=20)
     lookup = commands.add_parser("get")
     lookup.add_argument("--event-id", required=True)
@@ -109,7 +111,8 @@ def main(argv=None) -> int:
                     epistemic_status=args.epistemic_status,
                     keyword=args.keyword, component=args.component,
                     since=args.since, until=args.until,
-                    current_only=args.current_only, limit=args.limit)
+                    current_only=args.current_only,
+                    include_routine=args.include_routine, limit=args.limit)
         else:
             result = knowledge.coverage(args.outbox_root, args.data_dir)
     except (OSError, ValueError, TypeError, KeyError, storage.StorageError) as exc:

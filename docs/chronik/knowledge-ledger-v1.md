@@ -81,8 +81,16 @@ deterministically from `source` and `record_key`):
 Search applies all selectors before limiting the page. Use `--repo` with
 `--pr-number` to avoid collisions between repositories. Additional exact filters
 are `--task-id`, `--service`, `--host`, `--component` (subject), `--knowledge-type`
-and `--epistemic-status`. Literal `--keyword` searches statements and evidence
-references. The timezone-aware `--since` and `--until` bounds are inclusive.
+and `--epistemic-status`; an unsupported value names the allowed values.
+`--keyword` searches statements and evidence references. A record matches when
+it contains the literal phrase or every query word at a word start (light
+suffix tolerance, so `fehlt` finds `fehlte`; words of up to three letters must
+match whole). Results rank by phrase, matched words, then time. If no record
+holds every word, the records with the most words, at least half, are returned
+and `keyword_match.mode` is `partial_terms`. Automatic task lifecycle notes from
+`task-terminalization` are hidden (`hidden_routine`) unless `--task-id`,
+`--pr-number` or `--include-routine` is given. `ledger_snapshot.latest_event_ts`
+shows the newest record, so a copied snapshot reveals its age. The timezone-aware `--since` and `--until` bounds are inclusive.
 Pass `next_cursor` back via `--cursor` with unchanged filters. A changed
 snapshot requires a fresh first page. A cursor confers no authority.
 

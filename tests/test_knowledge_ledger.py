@@ -799,3 +799,100 @@ def test_idle_import_revalidates_changed_final_bytes(paths, monkeypatch, change)
     else:
         with pytest.raises(ValueError, match="invalid committed|verified knowledge changed"):
             k.import_pending(outbox, data)
+
+
+def _stored(paths, *values):
+    data, outbox = paths
+    for value in values:
+        assert k.capture(value, outbox)["queued"]
+    assert k.import_pending(outbox, data)["verified"] == len(values)
+
+
+def test_keyword_matches_all_words_in_any_order_and_inflection(paths):
+    hit = event("kw:hit", statement=(
+        "Systemd job failed: Python module yaml fehlte, ModuleNotFoundError."))
+    other = event("kw:other", statement="Python release switched without problems.")
+    _stored(paths, hit, other)
+    result = k.search(keyword="fehlt Python Modul")
+    assert [x["event"]["event_id"] for x in result["events"]] == [hit["event_id"]]
+    assert result["keyword_match"] == {
+        "mode": "phrase_or_all_terms", "terms": ["fehlt", "python", "modul"],
+        "required_terms": 3}
+
+
+def test_keyword_short_terms_need_whole_words(paths):
+    abi = event("kw:abi", statement="Python ABI mismatch after interpreter change.")
+    cabin = event("kw:cabin", statement="Kabine timer Python check stayed green.")
+    _stored(paths, abi, cabin)
+    result = k.search(keyword="Python ABI")
+    assert [x["event"]["event_id"] for x in result["events"]] == [abi["event_id"]]
+
+
+def test_keyword_falls_back_to_best_partial_match_ranked(paths):
+    two = event("kw:two", statement="Python dependency yaml was missing in the job.")
+    one = event("kw:one", statement="Python upgrade completed.")
+    _stored(paths, two, one)
+    result = k.search(keyword="Python Abhängigkeit dependency fehlt")
+    assert result["keyword_match"]["mode"] == "partial_terms"
+    assert result["keyword_match"]["required_terms"] == 2
+    assert [x["event"]["event_id"] for x in result["events"]] == [two["event_id"]]
+    # Fewer than half of the words never produces loose hits.
+    none = k.search(keyword="Python Abhängigkeit Wiederherstellung Sicherung")
+    assert none["matching_count"] == 0
+
+
+def test_keyword_literal_phrase_still_matches_evidence_refs_and_ranks_first(paths):
+    literal = event("kw:literal", statement="Import receipt restored after replay.")
+    loose = event("kw:loose", statement="Receipt written; later the import resumed.")
+    _stored(paths, loose, literal)
+    result = k.search(keyword="import receipt")
+    assert [x["event"]["event_id"] for x in result["events"]] == [
+        literal["event_id"], loose["event_id"]]
+    by_ref = k.search(keyword="0123456789abcdef")
+    assert by_ref["matching_count"] == 2
+
+
+def test_routine_task_notes_hidden_unless_targeted_or_requested(paths):
+    routine = k.build(
+        record_key="task:aaaaaaaaaaaaaaaaaaaaaaaa:attempt:1:operation:deploy:state:completed",
+        ts="2026-11-07T21:00:00Z",
+        source={"system": "heimgewebe/grabowski", "component": "task-terminalization"},
+        subject={"repo": "heimgewebe/chronik", "task_id": "aaaaaaaaaaaaaaaaaaaaaaaa"},
+        knowledge_type="operation", epistemic_status="observed",
+        statement="Grabowski task aaaaaaaaaaaaaaaaaaaaaaaa reached completed for deploy; "
+                  "task outcome does not verify production.",
+        evidence_refs=["grabowski-task:aaaaaaaaaaaaaaaaaaaaaaaa"], relations=[])
+    analysed = event("routine:analysed", knowledge_type="operation",
+                     epistemic_status="observed", statement="Deploy needed a manual restart.")
+    _stored(paths, routine, analysed)
+    plain = k.search(repo="heimgewebe/chronik", knowledge_type="operation")
+    assert [x["event"]["event_id"] for x in plain["events"]] == [analysed["event_id"]]
+    assert plain["hidden_routine"] == 1
+    targeted = k.search(task_id="aaaaaaaaaaaaaaaaaaaaaaaa")
+    assert targeted["matching_count"] == 1 and targeted["hidden_routine"] == 0
+    everything = k.search(repo="heimgewebe/chronik", include_routine=True)
+    assert everything["matching_count"] == 2
+    assert everything["ledger_snapshot"]["latest_event_ts"] == "2026-11-07T21:00:00Z"
+
+
+def test_invalid_enum_selector_names_allowed_values(paths):
+    _stored(paths, event())
+    with pytest.raises(ValueError, match="root_cause"):
+        k.search(knowledge_type="cause")
+    with pytest.raises(ValueError, match="production_verified"):
+        k.search(epistemic_status="verified")
+
+
+def test_hidden_history_never_suppresses_current_partial_match(paths):
+    old = event("cur:old", knowledge_type="open_problem", epistemic_status="observed",
+                statement="Python dependency missing in job.")
+    new = event("cur:new", knowledge_type="repair", epistemic_status="implemented",
+                statement="Python dependency restored in job.",
+                relations=[{"type": "supersedes", "event_id": old["event_id"]}])
+    _stored(paths, old, new)
+    result = k.search(keyword="Python dependency missing", current_only=True)
+    assert [x["event"]["event_id"] for x in result["events"]] == [new["event_id"]]
+    assert result["keyword_match"]["mode"] == "partial_terms"
+    assert result["hidden_superseded"] == 1
+    plain = k.search(keyword="Python dependency missing")
+    assert [x["event"]["event_id"] for x in plain["events"]] == [old["event_id"]]
