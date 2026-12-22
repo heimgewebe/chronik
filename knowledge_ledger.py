@@ -48,6 +48,13 @@ SECRETS = re.compile(
 )
 MAX_ENTRY_BYTES = 16 * 1024
 MAX_EVENTS_PER_IMPORT = 200
+# Automatic per-task lifecycle notes ("task X reached completed ... does not
+# verify production") carry no cause or decision. They stay in the ledger and
+# remain reachable by exact task/PR selectors or include_routine, but no longer
+# crowd out analysed knowledge in ordinary searches.
+ROUTINE_SOURCE_COMPONENTS = frozenset({"task-terminalization"})
+MAX_KEYWORD_TERMS = 12
+WORD = re.compile(r"[^\W_]+")
 
 
 def canonical(value: Any) -> bytes:
@@ -280,9 +287,13 @@ def _decode_ledger(raw: bytes) -> tuple[dict[str, dict[str, Any]], dict[str, Any
             ledger[event["event_id"]] = event
         except (KeyError, TypeError, json.JSONDecodeError) as exc:
             raise ValueError("invalid committed knowledge ledger record") from exc
+    latest = max(ledger.values(), key=lambda e: (_timestamp(e["ts"]), e["event_id"]),
+                 default=None)
     return ledger, {
         "domain": DOMAIN, "complete_bytes": len(raw), "sha256": digest(raw),
         "integrity_valid": True, "record_count": len(ledger),
+        # Lets readers of copied snapshots see how old their copy is.
+        "latest_event_ts": latest["ts"] if latest is not None else None,
     }
 
 
@@ -318,14 +329,49 @@ def get(event_id: str) -> dict[str, Any]:
     }
 
 
+def keyword_terms(keyword: str) -> list[str]:
+    """Distinct casefolded words of a free-text query, in query order."""
+    terms: list[str] = []
+    for word in WORD.findall(keyword.casefold()):
+        if word not in terms:
+            terms.append(word)
+    return terms[:MAX_KEYWORD_TERMS]
+
+
+def _term_probe(term: str) -> str:
+    """Word-start probe with light suffix tolerance (fehlt~fehlende, module~modul).
+
+    Short terms (ABI, CI, git) must match a whole word: a bare substring would
+    attract unrelated words.
+    """
+    if len(term) <= 3:
+        return " " + term + " "
+    return " " + term[:max(4, len(term) - 2)]
+
+
+def _keyword_rank(event: dict[str, Any], phrase: str,
+                  probes: list[str]) -> tuple[bool, int]:
+    text = event["statement"] + " " + " ".join(event["evidence_refs"])
+    folded = text.casefold()
+    words = " " + " ".join(WORD.findall(folded)) + " "
+    return phrase in folded, sum(probe in words for probe in probes)
+
+
 def search(*, repo: str | None = None, host: str | None = None,
            knowledge_type: str | None = None, epistemic_status: str | None = None,
            keyword: str | None = None, component: str | None = None,
            since: str | None = None, until: str | None = None,
            pr_number: int | None = None, task_id: str | None = None,
            service: str | None = None, cursor: str | None = None,
-           current_only: bool = False, limit: int = 20) -> dict[str, Any]:
-    """Exact selectors precede paging. Current is conservative, never proof of live state."""
+           current_only: bool = False, include_routine: bool = False,
+           limit: int = 20) -> dict[str, Any]:
+    """Exact selectors precede paging. Current is conservative, never proof of live state.
+
+    A keyword matches as the literal phrase (as before) or with every word
+    present at a word start; results are ranked by phrase, matched words, time.
+    When no record holds every word, the records with the most words (at least
+    half) are returned and the response says so in keyword_match.
+    """
     subject = {"repo": repo, "host": host, "component": component,
                "pr_number": pr_number, "task_id": task_id, "service": service}
     if not (any(subject.values()) or any((knowledge_type, epistemic_status, keyword, since, until))):
@@ -336,6 +382,8 @@ def search(*, repo: str | None = None, host: str | None = None,
         raise ValueError("since must not be later than until")
     if type(current_only) is not bool:
         raise ValueError("current_only must be boolean")
+    if type(include_routine) is not bool:
+        raise ValueError("include_routine must be boolean")
     if type(limit) is not int or not 1 <= limit <= 20:
         raise ValueError("knowledge search limit must be between 1 and 20")
     if pr_number is not None and (type(pr_number) is not int or pr_number < 1 or not repo):
@@ -344,13 +392,16 @@ def search(*, repo: str | None = None, host: str | None = None,
         if name != "pr_number" and value is not None:
             _text(value, 200, name)
     if knowledge_type is not None and knowledge_type not in TYPES:
-        raise ValueError("unsupported knowledge type")
+        raise ValueError(f"unsupported knowledge type {knowledge_type!r}; "
+                         f"expected one of: {', '.join(sorted(TYPES))}")
     if epistemic_status is not None and epistemic_status not in STATES:
-        raise ValueError("unsupported epistemic status")
+        raise ValueError(f"unsupported epistemic status {epistemic_status!r}; "
+                         f"expected one of: {', '.join(sorted(STATES))}")
     ledger, snapshot = _read_ledger()
     links = _incoming(ledger)
     binding = digest(canonical([snapshot["sha256"], subject, knowledge_type,
-                                epistemic_status, keyword, since, until, current_only]))
+                                epistemic_status, keyword, since, until, current_only,
+                                include_routine]))
     start = 0
     if cursor is not None:
         if not isinstance(cursor, str) or not re.fullmatch(binding + r":[1-9][0-9]{0,9}", cursor):
@@ -363,10 +414,33 @@ def search(*, repo: str | None = None, host: str | None = None,
         and (until_at is None or _timestamp(event["ts"]) <= until_at)
         and (knowledge_type is None or event["knowledge_type"] == knowledge_type)
         and (epistemic_status is None or event["epistemic_status"] == epistemic_status)
-        and (keyword is None or keyword.casefold() in (
-            event["statement"] + " " + " ".join(event["evidence_refs"])
-        ).casefold())
     ]
+    hidden_routine = 0
+    if not include_routine and task_id is None and pr_number is None:
+        kept = []
+        for event in matching:
+            if event["source"].get("component") in ROUTINE_SOURCE_COMPONENTS:
+                hidden_routine += 1
+            else:
+                kept.append(event)
+        matching = kept
+    keyword_match = None
+    ranks: dict[str, tuple[bool, int]] = {}
+    if keyword is not None:
+        phrase = keyword.casefold()
+        terms = keyword_terms(keyword)
+        probes = [_term_probe(term) for term in terms]
+        ranks = {e["event_id"]: _keyword_rank(e, phrase, probes) for e in matching}
+        required = len(terms)
+        mode = "phrase_or_all_terms"
+        if required and not any(p or n >= required for p, n in ranks.values()):
+            best = max((n for _, n in ranks.values()), default=0)
+            if len(terms) >= 2 and best * 2 >= len(terms):
+                required, mode = best, "partial_terms"
+        matching = [e for e in matching
+                    if ranks[e["event_id"]][0]
+                    or (required and ranks[e["event_id"]][1] >= required)]
+        keyword_match = {"mode": mode, "terms": terms, "required_terms": required}
     hidden_superseded = hidden_refuted = 0
     if current_only:
         kept = []
@@ -379,7 +453,9 @@ def search(*, repo: str | None = None, host: str | None = None,
             else:
                 kept.append(event)
         matching = kept
-    matching.sort(key=lambda event: (_timestamp(event["ts"]), event["event_id"]), reverse=True)
+    matching.sort(key=lambda event: (
+        *ranks.get(event["event_id"], (False, 0)), _timestamp(event["ts"]), event["event_id"],
+    ), reverse=True)
     if start and start >= len(matching):
         raise ValueError("knowledge cursor past end")
     page = matching[start:start + limit]
@@ -388,6 +464,8 @@ def search(*, repo: str | None = None, host: str | None = None,
         "schema_version": "chronik-knowledge-search.v1",
         "historical_only": True, "matching_count": len(matching),
         "hidden_superseded": hidden_superseded, "hidden_refuted": hidden_refuted,
+        "hidden_routine": hidden_routine,
+        **({"keyword_match": keyword_match} if keyword_match is not None else {}),
         "returned": len(page), "has_more": end < len(matching),
         "next_cursor": f"{binding}:{end}" if end < len(matching) else None,
         "events": [{"event": e, **_context(e["event_id"], links)} for e in page],

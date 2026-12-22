@@ -17,9 +17,14 @@ sind optional. Aus deren Häufigkeit folgt keine allgemeine Erfolgsquote.
 Chronik startet keine Aufgaben. Bureau, Leitstand und semantAH benötigen
 eine explizite Freigabe als Verbraucher.
 
-## Optionaler HTTP-Ingest
+## Optionaler HTTP-Ingest (derzeit nicht im Betrieb)
 
-Plexer kann begrenzte Ereignisse über FastAPI an
+Der produktive Pfad ist die lokale Outbox mit Timer-Import (siehe oben). Auf
+dem Heim-PC ist kein `chronik.service` installiert, und der frühere Lieferant
+Plexer existiert nicht mehr. Der FastAPI-Ingest unten bleibt als optionaler
+Weg erhalten, hat aber derzeit keinen bekannten Verbraucher.
+
+Ein Lieferant kann begrenzte Ereignisse über FastAPI an
 `POST /v1/ingest?domain=agent.ledger` liefern.
 
 - **API-Spezifikation:** siehe `docs/openapi.yaml`.
@@ -43,7 +48,7 @@ Die Trias aus `aussen.event`, `event.line` und `chronik-fixtures` bildet den
 Event-Backbone: Außenwelt → Normalform → chronik-FIXTURES. Änderungen an der
 Event-Struktur erfolgen immer über diese zentralen Contracts im metarepo.
 
-## Quickstart
+## Quickstart (optionaler HTTP-Dienst)
 ```bash
 git clone <repository-url>
 cd chronik
