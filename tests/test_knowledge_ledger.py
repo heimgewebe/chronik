@@ -881,3 +881,18 @@ def test_invalid_enum_selector_names_allowed_values(paths):
         k.search(knowledge_type="cause")
     with pytest.raises(ValueError, match="production_verified"):
         k.search(epistemic_status="verified")
+
+
+def test_hidden_history_never_suppresses_current_partial_match(paths):
+    old = event("cur:old", knowledge_type="open_problem", epistemic_status="observed",
+                statement="Python dependency missing in job.")
+    new = event("cur:new", knowledge_type="repair", epistemic_status="implemented",
+                statement="Python dependency restored in job.",
+                relations=[{"type": "supersedes", "event_id": old["event_id"]}])
+    _stored(paths, old, new)
+    result = k.search(keyword="Python dependency missing", current_only=True)
+    assert [x["event"]["event_id"] for x in result["events"]] == [new["event_id"]]
+    assert result["keyword_match"]["mode"] == "partial_terms"
+    assert result["hidden_superseded"] == 1
+    plain = k.search(keyword="Python dependency missing")
+    assert [x["event"]["event_id"] for x in plain["events"]] == [old["event_id"]]

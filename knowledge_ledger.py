@@ -424,6 +424,14 @@ def search(*, repo: str | None = None, host: str | None = None,
             else:
                 kept.append(event)
         matching = kept
+    inactive: dict[str, str] = {}
+    if current_only:
+        for event in matching:
+            edges = links.get(event["event_id"], {})
+            if "supersedes" in edges or event["epistemic_status"] == "superseded":
+                inactive[event["event_id"]] = "superseded"
+            elif "refutes" in edges or event["epistemic_status"] == "refuted":
+                inactive[event["event_id"]] = "refuted"
     keyword_match = None
     ranks: dict[str, tuple[bool, int]] = {}
     if keyword is not None:
@@ -431,28 +439,22 @@ def search(*, repo: str | None = None, host: str | None = None,
         terms = keyword_terms(keyword)
         probes = [_term_probe(term) for term in terms]
         ranks = {e["event_id"]: _keyword_rank(e, phrase, probes) for e in matching}
+        # Only records that can be returned decide the threshold, so hidden
+        # historical claims never suppress a current partial match.
+        eligible = [r for i, r in ranks.items() if i not in inactive]
         required = len(terms)
         mode = "phrase_or_all_terms"
-        if required and not any(p or n >= required for p, n in ranks.values()):
-            best = max((n for _, n in ranks.values()), default=0)
+        if required and not any(p or n >= required for p, n in eligible):
+            best = max((n for _, n in eligible), default=0)
             if len(terms) >= 2 and best * 2 >= len(terms):
                 required, mode = best, "partial_terms"
         matching = [e for e in matching
                     if ranks[e["event_id"]][0]
                     or (required and ranks[e["event_id"]][1] >= required)]
         keyword_match = {"mode": mode, "terms": terms, "required_terms": required}
-    hidden_superseded = hidden_refuted = 0
-    if current_only:
-        kept = []
-        for event in matching:
-            edges = links.get(event["event_id"], {})
-            if "supersedes" in edges or event["epistemic_status"] == "superseded":
-                hidden_superseded += 1
-            elif "refutes" in edges or event["epistemic_status"] == "refuted":
-                hidden_refuted += 1
-            else:
-                kept.append(event)
-        matching = kept
+    hidden_superseded = sum(inactive.get(e["event_id"]) == "superseded" for e in matching)
+    hidden_refuted = sum(inactive.get(e["event_id"]) == "refuted" for e in matching)
+    matching = [e for e in matching if e["event_id"] not in inactive]
     matching.sort(key=lambda event: (
         *ranks.get(event["event_id"], (False, 0)), _timestamp(event["ts"]), event["event_id"],
     ), reverse=True)
