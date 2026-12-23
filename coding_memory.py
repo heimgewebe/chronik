@@ -4299,6 +4299,7 @@ def _compact_grabowski_outbox_unlocked(
     # into a second, overlapping bundle.
     failure_path = bundle_dir
     try:
+        _ensure_bundle_directory(source_dir, bundle_dir)
         archived_metadata = _load_grabowski_archive_metadata(
             source_dir=source_dir,
             bundle_dir=bundle_dir,
@@ -4341,7 +4342,6 @@ def _compact_grabowski_outbox_unlocked(
                 }
             )
             failure_path = manifest_path
-            _ensure_bundle_directory(source_dir, bundle_dir)
             result["bundle_published"] = _publish_immutable(bundle_path, bundle_raw)
             if manifest_path.exists():
                 loaded, metadata = _load_grabowski_bundle(

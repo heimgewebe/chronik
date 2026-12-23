@@ -1185,3 +1185,32 @@ def test_symlink_bundle_directory_is_rejected_before_publication(
     assert "real directory" in result["errors"][0]["error"]
     assert source.exists()
     assert list(outside.iterdir()) == []
+
+
+def test_archive_reuse_rejects_redirected_bundle_directory(tmp_path, monkeypatch):
+    _, receipts, outbox, source_dir = configure(tmp_path, monkeypatch)
+    source = write_source(
+        source_dir, "grabowski_task-one-a1.jsonl", [event("agent.run.completed", "a")]
+    )
+    import_first(outbox, receipts)
+    original_unlink = coding_memory._unlink_loose_source
+
+    def crash_before_unlink(path):
+        raise KeyboardInterrupt("simulated restart")
+
+    monkeypatch.setattr(coding_memory, "_unlink_loose_source", crash_before_unlink)
+    try:
+        compact(outbox, receipts, apply=True)
+    except KeyboardInterrupt:
+        pass
+    monkeypatch.setattr(coding_memory, "_unlink_loose_source", original_unlink)
+    bundle_dir = source_dir / "bundles"
+    external = tmp_path / "external-bundles"
+    bundle_dir.rename(external)
+    bundle_dir.symlink_to(external, target_is_directory=True)
+
+    result = compact(outbox, receipts, apply=True)
+
+    assert result["sources_removed"] == 0
+    assert source.exists()
+    assert any("real directory" in item["error"] for item in result["errors"])
