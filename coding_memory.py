@@ -2756,22 +2756,30 @@ def _grabowski_archive_index_document(
         for item in metadata
     ]
     sources: list[dict[str, Any]] = []
-    seen_generations: set[tuple[str, str]] = set()
+    seen_generations: dict[tuple[str, str], list[str]] = {}
     for manifest_index, item in enumerate(metadata):
         for source in item["sources"]:
             source_name = source["source_name"]
             source_sha256 = source["source_sha256"]
             generation = (source_name, source_sha256)
+            event_ids = list(source["event_ids"])
             if generation in seen_generations:
-                raise ValueError(
-                    f"duplicate archived source generation: {source_name} {source_sha256}"
-                )
-            seen_generations.add(generation)
+                # The same content-addressed generation may be archived twice
+                # when a compaction run is interrupted after bundle publication
+                # but before loose-source removal. Identical bytes are
+                # redundant, not conflicting; anything else fails closed.
+                if seen_generations[generation] != event_ids:
+                    raise ValueError(
+                        "conflicting archived source generation: "
+                        f"{source_name} {source_sha256}"
+                    )
+                continue
+            seen_generations[generation] = event_ids
             sources.append(
                 {
                     "source_name": source_name,
                     "source_sha256": source_sha256,
-                    "event_ids": list(source["event_ids"]),
+                    "event_ids": event_ids,
                     "manifest_index": manifest_index,
                 }
             )
@@ -2922,25 +2930,49 @@ def _validate_grabowski_archive_index(
     return index
 
 
-def _refresh_grabowski_archive_index(
+def _load_grabowski_archive_metadata(
     *,
     source_dir: Path,
     bundle_dir: Path,
     receipt_dir: Path,
-) -> dict[str, Any] | None:
+    preloaded: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Validate every archived bundle once; manifests are content-addressed."""
     manifest_paths = (
         sorted(bundle_dir.glob("*.manifest.json")) if bundle_dir.is_dir() else []
     )
-    if not manifest_paths:
-        return None
-    metadata: list[dict[str, Any]] = []
+    metadata: dict[str, dict[str, Any]] = {}
     for manifest_path in manifest_paths:
+        key = str(manifest_path)
+        if preloaded is not None and key in preloaded:
+            metadata[key] = preloaded[key]
+            continue
         _, item = _load_grabowski_bundle(
             manifest_path,
             source_dir=source_dir,
             receipt_dir=receipt_dir,
         )
-        metadata.append(item)
+        metadata[key] = item
+    return metadata
+
+
+def _refresh_grabowski_archive_index(
+    *,
+    source_dir: Path,
+    bundle_dir: Path,
+    receipt_dir: Path,
+    preloaded: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    metadata = list(
+        _load_grabowski_archive_metadata(
+            source_dir=source_dir,
+            bundle_dir=bundle_dir,
+            receipt_dir=receipt_dir,
+            preloaded=preloaded,
+        ).values()
+    )
+    if not metadata:
+        return None
     index = _grabowski_archive_index_document(metadata)
     index_path = bundle_dir / GRABOWSKI_ARCHIVE_INDEX_FILENAME
     raw = canonical_bytes(index) + b"\n"
@@ -4207,6 +4239,7 @@ def _compact_grabowski_outbox_unlocked(
         "bundle_published": False,
         "manifest_published": False,
         "bundle_reused": False,
+        "already_archived_sources": 0,
         "sources_removed": 0,
         "loose_sources_remaining": len(all_sources),
         "errors": errors,
@@ -4260,80 +4293,109 @@ def _compact_grabowski_outbox_unlocked(
     result["eligible_source_bytes"] = sum(len(item["raw"]) for item in stable)
     if not stable:
         return result
-    entries: list[dict[str, Any]] = []
-    bundle_parts: list[bytes] = []
-    bundle_offset = 0
-    for item in stable:
-        entries.append(_bundle_source_record(item, offset=bundle_offset))
-        bundle_parts.append(item["raw"])
-        bundle_offset += len(item["raw"])
-    bundle_raw = b"".join(bundle_parts)
-    bundle_sha256 = sha256_bytes(bundle_raw)
-    prefix = f"grabowski-{bundle_sha256}"
-    bundle_path = bundle_dir / f"{prefix}.bundle.jsonl"
-    manifest_path = bundle_dir / f"{prefix}.manifest.json"
-    result.update(
-        {
-            "bundle_path": str(bundle_path),
-            "bundle_sha256": bundle_sha256,
-            "bundle_bytes": len(bundle_raw),
-            "manifest_path": str(manifest_path),
-        }
-    )
-    failure_path = manifest_path
+    # A run interrupted after bundle publication but before loose-source
+    # removal leaves sources whose exact generation is already archived.
+    # Remove those against the existing archive instead of re-bundling them
+    # into a second, overlapping bundle.
+    failure_path = bundle_dir
     try:
         _ensure_bundle_directory(source_dir, bundle_dir)
-        result["bundle_published"] = _publish_immutable(bundle_path, bundle_raw)
-        if manifest_path.exists():
-            loaded, metadata = _load_grabowski_bundle(
-                manifest_path,
-                source_dir=source_dir,
-                receipt_dir=receipt_dir,
+        archived_metadata = _load_grabowski_archive_metadata(
+            source_dir=source_dir,
+            bundle_dir=bundle_dir,
+            receipt_dir=receipt_dir,
+        )
+    except (OSError, ValueError, storage.StorageError) as exc:
+        errors.append({"source_path": str(failure_path), "error": str(exc)})
+        return result
+    archived_generations = {
+        (source["source_name"], source["source_sha256"])
+        for item in archived_metadata.values()
+        for source in item["sources"]
+    }
+    to_bundle = [
+        item
+        for item in stable
+        if (item["source"].name, item["source_sha256"]) not in archived_generations
+    ]
+    result["already_archived_sources"] = len(stable) - len(to_bundle)
+    try:
+        if to_bundle:
+            entries: list[dict[str, Any]] = []
+            bundle_parts: list[bytes] = []
+            bundle_offset = 0
+            for item in to_bundle:
+                entries.append(_bundle_source_record(item, offset=bundle_offset))
+                bundle_parts.append(item["raw"])
+                bundle_offset += len(item["raw"])
+            bundle_raw = b"".join(bundle_parts)
+            bundle_sha256 = sha256_bytes(bundle_raw)
+            prefix = f"grabowski-{bundle_sha256}"
+            bundle_path = bundle_dir / f"{prefix}.bundle.jsonl"
+            manifest_path = bundle_dir / f"{prefix}.manifest.json"
+            result.update(
+                {
+                    "bundle_path": str(bundle_path),
+                    "bundle_sha256": bundle_sha256,
+                    "bundle_bytes": len(bundle_raw),
+                    "manifest_path": str(manifest_path),
+                }
             )
-            result["bundle_reused"] = True
-        else:
-            manifest = {
-                "schema_version": GRABOWSKI_BUNDLE_MANIFEST_SCHEMA,
-                "domain": DOMAIN,
-                "bundle_file": bundle_path.name,
-                "bundle_sha256": bundle_sha256,
-                "bundle_bytes": len(bundle_raw),
-                "source_count": len(entries),
-                "event_count": sum(len(item["events"]) for item in stable),
-                "sources": entries,
-                "created_at": utc_now(),
-                "historical_only": True,
-                "does_not_establish": DOES_NOT_ESTABLISH,
+            failure_path = manifest_path
+            result["bundle_published"] = _publish_immutable(bundle_path, bundle_raw)
+            if manifest_path.exists():
+                loaded, metadata = _load_grabowski_bundle(
+                    manifest_path,
+                    source_dir=source_dir,
+                    receipt_dir=receipt_dir,
+                )
+                result["bundle_reused"] = True
+            else:
+                manifest = {
+                    "schema_version": GRABOWSKI_BUNDLE_MANIFEST_SCHEMA,
+                    "domain": DOMAIN,
+                    "bundle_file": bundle_path.name,
+                    "bundle_sha256": bundle_sha256,
+                    "bundle_bytes": len(bundle_raw),
+                    "source_count": len(entries),
+                    "event_count": sum(len(item["events"]) for item in to_bundle),
+                    "sources": entries,
+                    "created_at": utc_now(),
+                    "historical_only": True,
+                    "does_not_establish": DOES_NOT_ESTABLISH,
+                }
+                manifest["manifest_sha256"] = sha256_bytes(canonical_bytes(manifest))
+                manifest_raw = (
+                    json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
+                    + b"\n"
+                )
+                result["manifest_published"] = _publish_immutable(
+                    manifest_path, manifest_raw
+                )
+                loaded, metadata = _load_grabowski_bundle(
+                    manifest_path,
+                    source_dir=source_dir,
+                    receipt_dir=receipt_dir,
+                )
+            if metadata["sources"] != entries:
+                raise ValueError("published bundle inventory does not match selection")
+            loaded_by_path = {
+                str(item["source"].resolve()): item["raw"] for item in loaded
             }
-            manifest["manifest_sha256"] = sha256_bytes(canonical_bytes(manifest))
-            manifest_raw = (
-                json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
-                + b"\n"
-            )
-            result["manifest_published"] = _publish_immutable(
-                manifest_path, manifest_raw
-            )
-            loaded, metadata = _load_grabowski_bundle(
-                manifest_path,
-                source_dir=source_dir,
-                receipt_dir=receipt_dir,
-            )
-        expected_sources = entries
-        if metadata["sources"] != expected_sources:
-            raise ValueError("published bundle inventory does not match selection")
-        loaded_by_path = {
-            str(item["source"].resolve()): item["raw"] for item in loaded
-        }
-        if loaded_by_path != {
-            str(item["source"].resolve()): item["raw"] for item in stable
-        }:
-            raise ValueError("published bundle readback does not match source bytes")
-        result["manifest_sha256"] = metadata["manifest_sha256"]
+            if loaded_by_path != {
+                str(item["source"].resolve()): item["raw"] for item in to_bundle
+            }:
+                raise ValueError(
+                    "published bundle readback does not match source bytes"
+                )
+            result["manifest_sha256"] = metadata["manifest_sha256"]
+            archived_metadata[str(manifest_path)] = metadata
         failure_path = bundle_dir / GRABOWSKI_ARCHIVE_INDEX_FILENAME
         archive_index = _refresh_grabowski_archive_index(
             source_dir=source_dir,
             bundle_dir=bundle_dir,
             receipt_dir=receipt_dir,
+            preloaded=archived_metadata,
         )
         if archive_index is None:
             raise ValueError("archive index was not created for published bundle")

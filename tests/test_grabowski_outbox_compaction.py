@@ -466,13 +466,13 @@ def test_archive_index_allows_same_name_with_distinct_source_generations(
     assert len({item["manifest_index"] for item in index["sources"]}) == 2
 
 
-def test_archive_index_rejects_exact_duplicate_source_generation():
+def _duplicate_metadata(second_event_ids: list[str]) -> list[dict]:
     source = {
         "source_name": "grabowski_task-duplicate-a1.jsonl",
         "source_sha256": "a" * 64,
         "event_ids": ["sha256:" + "b" * 64],
     }
-    metadata = [
+    return [
         {
             "manifest_path": "/tmp/one.manifest.json",
             "manifest_sha256": "c" * 64,
@@ -481,16 +481,128 @@ def test_archive_index_rejects_exact_duplicate_source_generation():
         {
             "manifest_path": "/tmp/two.manifest.json",
             "manifest_sha256": "d" * 64,
-            "sources": [source],
+            "sources": [dict(source, event_ids=second_event_ids)],
         },
     ]
 
+
+def test_archive_index_tolerates_identical_duplicate_source_generation():
+    index = coding_memory._grabowski_archive_index_document(
+        _duplicate_metadata(["sha256:" + "b" * 64])
+    )
+
+    assert index["manifest_count"] == 2
+    assert index["source_count"] == 1
+    assert index["sources"][0]["manifest_index"] == 0
+
+
+def test_archive_index_rejects_conflicting_duplicate_source_generation():
     try:
-        coding_memory._grabowski_archive_index_document(metadata)
+        coding_memory._grabowski_archive_index_document(
+            _duplicate_metadata(["sha256:" + "e" * 64])
+        )
     except ValueError as exc:
-        assert "duplicate archived source generation" in str(exc)
+        assert "conflicting archived source generation" in str(exc)
     else:
-        raise AssertionError("exact duplicate generation must fail closed")
+        raise AssertionError("conflicting duplicate generation must fail closed")
+
+
+def test_apply_after_interrupted_removal_reuses_archive_and_heals(
+    tmp_path, monkeypatch
+):
+    _, receipts, outbox, source_dir = configure(tmp_path, monkeypatch)
+    first = write_source(
+        source_dir, "grabowski_task-one-a1.jsonl", [event("agent.run.completed", "a")]
+    )
+    import_first(outbox, receipts)
+    original_unlink = coding_memory._unlink_loose_source
+
+    def crash_before_unlink(path):
+        raise KeyboardInterrupt("simulated restart")
+
+    monkeypatch.setattr(coding_memory, "_unlink_loose_source", crash_before_unlink)
+    try:
+        compact(outbox, receipts, apply=True)
+    except KeyboardInterrupt:
+        pass
+    monkeypatch.setattr(coding_memory, "_unlink_loose_source", original_unlink)
+    assert first.exists()
+    bundle_dir = source_dir / "bundles"
+    assert len(list(bundle_dir.glob("*.manifest.json"))) == 1
+
+    # A new source becomes eligible before the next run.
+    second = write_source(
+        source_dir, "grabowski_task-two-a1.jsonl", [event("agent.run.completed", "b")]
+    )
+    import_first(outbox, receipts)
+    healed = compact(outbox, receipts, apply=True)
+
+    assert healed["errors"] == []
+    assert healed["already_archived_sources"] == 1
+    assert healed["sources_removed"] == 2
+    assert not first.exists() and not second.exists()
+    manifests = list(bundle_dir.glob("*.manifest.json"))
+    assert len(manifests) == 2
+    new_manifest = json.loads(Path(healed["manifest_path"]).read_text())
+    assert [item["source_name"] for item in new_manifest["sources"]] == [
+        "grabowski_task-two-a1.jsonl"
+    ]
+    assert healed["archived_sources_indexed"] == 2
+
+    recovered = coding_memory.import_grabowski_outbox(
+        outbox_root=outbox, receipt_dir=receipts
+    )
+    assert recovered["errors"] == []
+    assert recovered["bundles_valid"] == 2
+
+
+def test_apply_heals_existing_overlapping_bundles(tmp_path, monkeypatch):
+    _, receipts, outbox, source_dir = configure(tmp_path, monkeypatch)
+    first = write_source(
+        source_dir, "grabowski_task-one-a1.jsonl", [event("agent.run.completed", "a")]
+    )
+    second = write_source(
+        source_dir, "grabowski_task-two-a1.jsonl", [event("agent.run.completed", "b")]
+    )
+    import_first(outbox, receipts)
+    original_unlink = coding_memory._unlink_loose_source
+
+    def crash_before_unlink(path):
+        raise KeyboardInterrupt("simulated restart")
+
+    # Reproduce the field state left by the pre-fix code: the first bundle
+    # holds one source, a later bundle holds both, nothing was removed.
+    monkeypatch.setattr(coding_memory, "_unlink_loose_source", crash_before_unlink)
+    second.rename(tmp_path / "parked.jsonl")
+    try:
+        compact(outbox, receipts, apply=True)
+    except KeyboardInterrupt:
+        pass
+    (tmp_path / "parked.jsonl").rename(second)
+    monkeypatch.setattr(
+        coding_memory,
+        "_load_grabowski_archive_metadata",
+        lambda **kwargs: {},
+    )
+    try:
+        compact(outbox, receipts, apply=True)
+    except (KeyboardInterrupt, ValueError):
+        pass
+    monkeypatch.undo()
+    monkeypatch.setattr(storage, "DATA_DIR", tmp_path / "chronik-data")
+    bundle_dir = source_dir / "bundles"
+    assert len(list(bundle_dir.glob("*.manifest.json"))) == 2
+    assert first.exists() and second.exists()
+
+    healed = compact(outbox, receipts, apply=True)
+
+    assert healed["errors"] == []
+    assert healed["already_archived_sources"] == 2
+    assert healed["bundle_path"] is None
+    assert healed["sources_removed"] == 2
+    assert healed["archive_manifests_indexed"] == 2
+    assert healed["archived_sources_indexed"] == 2
+    assert not first.exists() and not second.exists()
 
 
 def test_archive_index_readback_failure_retains_loose_source(tmp_path, monkeypatch):
@@ -1073,3 +1185,32 @@ def test_symlink_bundle_directory_is_rejected_before_publication(
     assert "real directory" in result["errors"][0]["error"]
     assert source.exists()
     assert list(outside.iterdir()) == []
+
+
+def test_archive_reuse_rejects_redirected_bundle_directory(tmp_path, monkeypatch):
+    _, receipts, outbox, source_dir = configure(tmp_path, monkeypatch)
+    source = write_source(
+        source_dir, "grabowski_task-one-a1.jsonl", [event("agent.run.completed", "a")]
+    )
+    import_first(outbox, receipts)
+    original_unlink = coding_memory._unlink_loose_source
+
+    def crash_before_unlink(path):
+        raise KeyboardInterrupt("simulated restart")
+
+    monkeypatch.setattr(coding_memory, "_unlink_loose_source", crash_before_unlink)
+    try:
+        compact(outbox, receipts, apply=True)
+    except KeyboardInterrupt:
+        pass
+    monkeypatch.setattr(coding_memory, "_unlink_loose_source", original_unlink)
+    bundle_dir = source_dir / "bundles"
+    external = tmp_path / "external-bundles"
+    bundle_dir.rename(external)
+    bundle_dir.symlink_to(external, target_is_directory=True)
+
+    result = compact(outbox, receipts, apply=True)
+
+    assert result["sources_removed"] == 0
+    assert source.exists()
+    assert any("real directory" in item["error"] for item in result["errors"])
