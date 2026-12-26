@@ -47,7 +47,7 @@ SECRETS = re.compile(
     r"Bearer\s+\S+|(?:password|api[_-]?key|access[_-]?token|secret)\s*[:=]\s*\S+)"
 )
 # These references say where a statement comes from, not that it is true.
-ORIGIN_REFS = ("user-decision:", "conversation:")
+ORIGIN_SYSTEMS = frozenset({"user-decision", "conversation"})
 EVIDENCED_STATES = frozenset({"confirmed", "implemented", "production_verified"})
 MAX_ENTRY_BYTES = 16 * 1024
 MAX_EVENTS_PER_IMPORT = 200
@@ -222,11 +222,7 @@ def _atomic_write(path: Path, raw: bytes) -> bool:
     try:
         descriptor = os.open(path, flags, 0o600)
     except FileExistsError:
-        # An earlier write may have reached the file but failed fsync.
-        # Reconfirm the identical bytes on the opened descriptor and sync
-        # both file and parent before acknowledging replay as queued.
-        _read_regular(path, expected=raw)
-        _fsync_directory_chain(path.parent)
+        _confirm_queued(path, raw)
         return False
     try:
         with os.fdopen(descriptor, "wb") as handle:
@@ -240,24 +236,40 @@ def _atomic_write(path: Path, raw: bytes) -> bool:
         raise
 
 
-def _require_evidence_beyond_origin(event: dict[str, Any]) -> None:
-    """Reject a new technical claim that only names a conversation or decision.
+def _confirm_queued(path: Path, raw: bytes) -> None:
+    # An earlier write may have reached the file but failed fsync.
+    # Reconfirm the identical bytes on the opened descriptor and sync
+    # both file and parent before acknowledging replay as queued.
+    _read_regular(path, expected=raw)
+    _fsync_directory_chain(path.parent)
 
-    Checked at capture only: committed and already queued events stay readable.
+
+def _names_evidence(ref: str) -> bool:
+    """Whether a reference names a system and an item in it, not just an origin.
+
+    This checks the form only; it cannot tell whether the source supports the claim.
     """
-    status = event["epistemic_status"]
-    if status in EVIDENCED_STATES and all(
-            ref.casefold().startswith(ORIGIN_REFS) for ref in event["evidence_refs"]):
-        raise ValueError(
-            f"epistemic_status {status} needs evidence beyond user-decision: and "
-            "conversation: references")
+    system, _, item = ref.partition(":")
+    return system.casefold() not in ORIGIN_SYSTEMS and any(map(str.isalnum, item))
 
 
 def capture(event: dict[str, Any], outbox_root: Path) -> dict[str, Any]:
     validate(event)
-    _require_evidence_beyond_origin(event)
     path = outbox_root / "knowledge" / (event["event_id"][7:] + ".json")
-    created = _atomic_write(path, canonical(event) + b"\n")
+    raw = canonical(event) + b"\n"
+    status = event["epistemic_status"]
+    if status in EVIDENCED_STATES and not any(map(_names_evidence, event["evidence_refs"])):
+        # Only a new claim is refused. One that was queued before this rule stays
+        # valid, so its identical replay is confirmed and a conflict still reported.
+        try:
+            _confirm_queued(path, raw)
+        except FileNotFoundError:
+            raise ValueError(
+                f"epistemic_status {status} needs evidence beyond user-decision: and "
+                "conversation: references") from None
+        created = False
+    else:
+        created = _atomic_write(path, raw)
     return {"event_id": event["event_id"], "queued": True,
             "new": created, "path": str(path), "ledger_verified": False}
 

@@ -111,8 +111,11 @@ A decision differs only in these fields:
 ```
 
 An origin is not evidence. A new record with status `confirmed`, `implemented`
-or `production_verified` is rejected when it only names `conversation:` or
-`user-decision:` references. Earlier records stay valid and readable.
+or `production_verified` needs at least one other reference that names a system
+and an item in it, such as `grabowski-task:<id>` or a PR link. A bare word such
+as `conversation` or an empty `source:` does not count. Only the form is checked,
+not whether the source supports the claim. Earlier records stay valid, readable
+and repeatable.
 
 Rejections happen before anything is written and name the field, the limit and
 the way out. A statement holds at most 900 characters and is never shortened:

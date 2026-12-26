@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -932,6 +933,8 @@ def test_idea_or_decision_without_repo_is_one_readable_entry(paths, changes):
 @pytest.mark.parametrize("refs", [
     ["conversation:2026-12-26:topic"], ["user-decision:2026-12-26:topic"],
     ["conversation:2026-12-26:topic", "User-Decision:2026-12-26:topic"],
+    ["conversation"], ["user-decision"], ["x"], ["technical-source:"], ["x::/-"],
+    ["conversation:2026-12-26:topic", "technical-source:"],
 ])
 def test_origin_alone_never_proves_a_technical_claim(paths, status, refs):
     _, outbox = paths
@@ -946,14 +949,55 @@ def test_origin_alone_never_proves_a_technical_claim(paths, status, refs):
     assert k.capture(proven, outbox)["new"]
 
 
-def test_origin_rule_does_not_invalidate_queued_or_committed_records(paths):
+@pytest.mark.parametrize("refs", [["conversation:2026-12-26:topic"], ["0" * 64]])
+def test_record_queued_before_the_evidence_rule_stays_valid(paths, refs, monkeypatch):
     data, outbox = paths
-    earlier = origin_event(knowledge_type="repair", epistemic_status="production_verified")
+    claim = {"knowledge_type": "repair", "epistemic_status": "production_verified",
+             "evidence_refs": refs}
+    earlier = origin_event(**claim)
     path = outbox / "knowledge" / (earlier["event_id"][7:] + ".json")
-    k._atomic_write(path, k.canonical(earlier) + b"\n")
+    raw = k.canonical(earlier) + b"\n"
+    k._atomic_write(path, raw)
+    before = path.stat()
+
+    def assert_replayed():
+        synced = []
+        with monkeypatch.context() as patch:
+            fsync = os.fsync
+            patch.setattr(k.os, "fsync", lambda fd: (synced.append(os.fstat(fd).st_ino),
+                                                     fsync(fd))[1])
+            result = k.capture(origin_event(**claim), outbox)
+        assert (result["queued"], result["new"], result["path"]) == (True, False, str(path))
+        assert {before.st_ino, path.parent.stat().st_ino} <= set(synced)
+        with pytest.raises(ValueError, match="existing identity has different payload"):
+            k.capture(origin_event(**claim, statement="Something else."), outbox)
+        assert path.read_bytes() == raw
+        after = path.stat()
+        assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+        assert list(path.parent.iterdir()) == [path]
+
+    assert_replayed()
     assert k.import_pending(outbox, data)["verified"] == 1
+    assert_replayed()
+    assert k.import_pending(outbox, data)["imported"] == 0
     assert k.get(earlier["event_id"])["event"] == earlier
     assert k.coverage(outbox, data)["invalid"] == []
+
+
+def test_evidence_rule_never_follows_a_link_to_a_queued_record(paths):
+    _, outbox = paths
+    claim = origin_event(knowledge_type="repair", epistemic_status="confirmed")
+    path = outbox / "knowledge" / (claim["event_id"][7:] + ".json")
+    path.parent.mkdir(parents=True)
+    target = outbox / "elsewhere.json"
+    target.write_bytes(k.canonical(claim) + b"\n")
+    path.symlink_to(target)
+    with pytest.raises(OSError):
+        k.capture(claim, outbox)
+    target.unlink()
+    with pytest.raises(OSError):
+        k.capture(claim, outbox)
+    assert not target.exists()
 
 
 @pytest.mark.parametrize(("changes", "message"), [
