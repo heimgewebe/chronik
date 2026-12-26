@@ -46,6 +46,9 @@ SECRETS = re.compile(
     r"sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|"
     r"Bearer\s+\S+|(?:password|api[_-]?key|access[_-]?token|secret)\s*[:=]\s*\S+)"
 )
+# These references say where a statement comes from, not that it is true.
+ORIGIN_SYSTEMS = frozenset({"user-decision", "conversation"})
+EVIDENCED_STATES = frozenset({"confirmed", "implemented", "production_verified"})
 MAX_ENTRY_BYTES = 16 * 1024
 MAX_EVENTS_PER_IMPORT = 200
 # Automatic per-task lifecycle notes ("task X reached completed ... does not
@@ -66,9 +69,14 @@ def digest(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
-def _text(value: Any, maximum: int, label: str) -> str:
-    if not isinstance(value, str) or not value.strip() or len(value) > maximum:
+def _text(value: Any, maximum: int, label: str, way_out: str = "") -> str:
+    # Grabowski maps these messages literally (_KNOWLEDGE_VALIDATION_DIAGNOSTICS).
+    # Release a new wording there first; an unknown one is reported as uncertain.
+    if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{label} must be a nonempty bounded string")
+    if len(value) > maximum:
+        raise ValueError(
+            f"{label} has {len(value)} characters, limit is {maximum}{way_out}")
     if "\x00" in value:
         raise ValueError(f"{label} contains a NUL character")
     return value
@@ -136,7 +144,8 @@ def validate(event: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("unsupported knowledge type")
     if not isinstance(event["epistemic_status"], str) or event["epistemic_status"] not in STATES:
         raise ValueError("unsupported epistemic status")
-    statement = _text(event["statement"], 900, "statement")
+    statement = _text(event["statement"], 900, "statement",
+                      "; capture a summary and reference the full text")
     if "\n" in statement or "\r" in statement:
         raise ValueError("statement must be a single minimized sentence")
     refs = event["evidence_refs"]
@@ -147,7 +156,9 @@ def validate(event: dict[str, Any]) -> dict[str, Any]:
     for ref in refs:
         _reference_text(ref, 240, "evidence_ref")
         if not REF.fullmatch(ref):
-            raise ValueError("invalid evidence reference")
+            raise ValueError(
+                "evidence_ref needs the form system:reference with only letters, "
+                "digits and :/._@#-; without a link use conversation:<date>:<topic>")
     relations = event["relations"]
     if not isinstance(relations, list) or len(relations) > 8:
         raise ValueError("invalid knowledge relations")
@@ -211,11 +222,7 @@ def _atomic_write(path: Path, raw: bytes) -> bool:
     try:
         descriptor = os.open(path, flags, 0o600)
     except FileExistsError:
-        # An earlier write may have reached the file but failed fsync.
-        # Reconfirm the identical bytes on the opened descriptor and sync
-        # both file and parent before acknowledging replay as queued.
-        _read_regular(path, expected=raw)
-        _fsync_directory_chain(path.parent)
+        _confirm_queued(path, raw)
         return False
     try:
         with os.fdopen(descriptor, "wb") as handle:
@@ -229,10 +236,40 @@ def _atomic_write(path: Path, raw: bytes) -> bool:
         raise
 
 
+def _confirm_queued(path: Path, raw: bytes) -> None:
+    # An earlier write may have reached the file but failed fsync.
+    # Reconfirm the identical bytes on the opened descriptor and sync
+    # both file and parent before acknowledging replay as queued.
+    _read_regular(path, expected=raw)
+    _fsync_directory_chain(path.parent)
+
+
+def _names_evidence(ref: str) -> bool:
+    """Whether a reference names a system and an item in it, not just an origin.
+
+    This checks the form only; it cannot tell whether the source supports the claim.
+    """
+    system, _, item = ref.partition(":")
+    return system.casefold() not in ORIGIN_SYSTEMS and any(map(str.isalnum, item))
+
+
 def capture(event: dict[str, Any], outbox_root: Path) -> dict[str, Any]:
     validate(event)
     path = outbox_root / "knowledge" / (event["event_id"][7:] + ".json")
-    created = _atomic_write(path, canonical(event) + b"\n")
+    raw = canonical(event) + b"\n"
+    status = event["epistemic_status"]
+    if status in EVIDENCED_STATES and not any(map(_names_evidence, event["evidence_refs"])):
+        # Only a new claim is refused. One that was queued before this rule stays
+        # valid, so its identical replay is confirmed and a conflict still reported.
+        try:
+            _confirm_queued(path, raw)
+        except FileNotFoundError:
+            raise ValueError(
+                f"epistemic_status {status} needs evidence beyond user-decision: and "
+                "conversation: references") from None
+        created = False
+    else:
+        created = _atomic_write(path, raw)
     return {"event_id": event["event_id"], "queued": True,
             "new": created, "path": str(path), "ledger_verified": False}
 
