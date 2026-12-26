@@ -896,3 +896,89 @@ def test_hidden_history_never_suppresses_current_partial_match(paths):
     assert result["hidden_superseded"] == 1
     plain = k.search(keyword="Python dependency missing")
     assert [x["event"]["event_id"] for x in plain["events"]] == [old["event_id"]]
+
+
+def origin_event(**changes):
+    """A synthetic idea without repository, PR or link."""
+    return k.build(**{
+        "record_key": "idea:reading-corner:001", "ts": "2026-12-26T18:00:00Z",
+        "source": {"system": "heimgewebe/grabowski", "component": "operator-knowledge"},
+        "subject": {"component": "reading corner"},
+        "knowledge_type": "observation", "epistemic_status": "hypothesis",
+        "statement": "Idea, not decided: a small light could show a free corner.",
+        "evidence_refs": ["conversation:2026-12-26:reading-corner"], **changes,
+    })
+
+
+@pytest.mark.parametrize("changes", [
+    {},
+    {"evidence_refs": ["conversation:2026-12-26:reading-corner",
+                       "https://github.com/heimgewebe/chronik/issues/327"]},
+    {"knowledge_type": "decision", "epistemic_status": "decided",
+     "evidence_refs": ["user-decision:2026-12-26:reading-corner"]},
+])
+def test_idea_or_decision_without_repo_is_one_readable_entry(paths, changes):
+    data, outbox = paths
+    value = origin_event(**changes)
+    assert k.capture(value, outbox)["new"]
+    assert not k.capture(origin_event(**changes), outbox)["new"]
+    assert k.import_pending(outbox, data)["imported"] == 1
+    assert k.import_pending(outbox, data)["imported"] == 0
+    assert k.get(value["event_id"])["event"] == value
+    assert len((data / "knowledge.ledger.jsonl").read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize("status", sorted(k.EVIDENCED_STATES))
+@pytest.mark.parametrize("refs", [
+    ["conversation:2026-12-26:topic"], ["user-decision:2026-12-26:topic"],
+    ["conversation:2026-12-26:topic", "User-Decision:2026-12-26:topic"],
+])
+def test_origin_alone_never_proves_a_technical_claim(paths, status, refs):
+    _, outbox = paths
+    claim = {"knowledge_type": "repair", "epistemic_status": status}
+    with pytest.raises(ValueError) as error:
+        k.capture(origin_event(**claim, evidence_refs=refs), outbox)
+    assert str(error.value) == (
+        f"epistemic_status {status} needs evidence beyond user-decision: and "
+        "conversation: references")
+    assert not outbox.exists()
+    proven = origin_event(**claim, evidence_refs=[*refs, "grabowski-task:0123456789abcdef"])
+    assert k.capture(proven, outbox)["new"]
+
+
+def test_origin_rule_does_not_invalidate_queued_or_committed_records(paths):
+    data, outbox = paths
+    earlier = origin_event(knowledge_type="repair", epistemic_status="production_verified")
+    path = outbox / "knowledge" / (earlier["event_id"][7:] + ".json")
+    k._atomic_write(path, k.canonical(earlier) + b"\n")
+    assert k.import_pending(outbox, data)["verified"] == 1
+    assert k.get(earlier["event_id"])["event"] == earlier
+    assert k.coverage(outbox, data)["invalid"] == []
+
+
+@pytest.mark.parametrize(("changes", "message"), [
+    ({"statement": "x" * 901},
+     "statement has 901 characters, limit is 900; capture a summary and "
+     "reference the full text"),
+    ({"evidence_refs": ["https://example.org/a?b=c"]},
+     "evidence_ref needs the form system:reference with only letters, digits and "
+     ":/._@#-; without a link use conversation:<date>:<topic>"),
+    ({"evidence_refs": ["said so in a chat"]},
+     "evidence_ref needs the form system:reference with only letters, digits and "
+     ":/._@#-; without a link use conversation:<date>:<topic>"),
+    ({"evidence_refs": ["conversation:" + "x" * 228]},
+     "evidence_ref has 241 characters, limit is 240"),
+    ({"record_key": "k" * 161}, "record_key has 161 characters, limit is 160"),
+    ({"statement": " "}, "statement must be a nonempty bounded string"),
+])
+def test_rejection_names_field_limit_and_way_out(changes, message):
+    with pytest.raises(ValueError) as error:
+        origin_event(**changes)
+    assert str(error.value) == message
+
+
+def test_statement_at_the_limit_is_kept_unshortened(paths):
+    _, outbox = paths
+    value = origin_event(statement="x" * 900)
+    stored = json.loads(Path(k.capture(value, outbox)["path"]).read_text())
+    assert stored["statement"] == "x" * 900

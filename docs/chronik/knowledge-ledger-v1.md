@@ -78,6 +78,46 @@ deterministically from `source` and `record_key`):
 }
 ```
 
+### Ideas and user decisions without a repository or link
+
+An idea or a decision needs no repository, PR or link. Name the topic as
+`subject.component` and the honest origin as `conversation:<date>:<topic>` or
+`user-decision:<date>:<topic>`. Add a real source when one exists; never invent
+one. An idea is an `observation` with status `hypothesis`:
+
+```json
+{
+  "record_key": "idea:reading-corner:001",
+  "ts": "2026-12-26T18:00:00Z",
+  "source": {"system": "heimgewebe/grabowski", "component": "operator-knowledge"},
+  "subject": {"component": "reading corner"},
+  "knowledge_type": "observation",
+  "epistemic_status": "hypothesis",
+  "statement": "Idea, not decided: a small light could show when the reading corner is free.",
+  "evidence_refs": ["conversation:2026-12-26:reading-corner"],
+  "relations": []
+}
+```
+
+A decision differs only in these fields:
+
+```json
+{
+  "knowledge_type": "decision",
+  "epistemic_status": "decided",
+  "statement": "Decided: the reading corner stays without any electronics.",
+  "evidence_refs": ["user-decision:2026-12-26:reading-corner"]
+}
+```
+
+An origin is not evidence. A new record with status `confirmed`, `implemented`
+or `production_verified` is rejected when it only names `conversation:` or
+`user-decision:` references. Earlier records stay valid and readable.
+
+Rejections happen before anything is written and name the field, the limit and
+the way out. A statement holds at most 900 characters and is never shortened:
+capture a summary and reference the full text.
+
 Search applies all selectors before limiting the page. Use `--repo` with
 `--pr-number` to avoid collisions between repositories. Additional exact filters
 are `--task-id`, `--service`, `--host`, `--component` (subject), `--knowledge-type`
