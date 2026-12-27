@@ -436,7 +436,13 @@ def search(*, repo: str | None = None, host: str | None = None,
                          f"expected one of: {', '.join(sorted(STATES))}")
     ledger, snapshot = _read_ledger()
     links = _incoming(ledger)
-    binding = digest(canonical([snapshot["sha256"], subject, knowledge_type,
+    # GitHub repository 1062717255 transferred owners. Only expand this
+    # historical read, never a stored subject, publication or write target.
+    transferred = ("heimgewebe/commonthing", "alexdermohr/commonthing")
+    names = transferred if repo in transferred else (repo,)
+    # Reject cursors issued before the expansion as well as cross-name reuse.
+    cursor_subject = {**subject, "read_names": names} if repo in transferred else subject
+    binding = digest(canonical([snapshot["sha256"], cursor_subject, knowledge_type,
                                 epistemic_status, keyword, since, until, current_only,
                                 include_routine]))
     start = 0
@@ -446,7 +452,9 @@ def search(*, repo: str | None = None, host: str | None = None,
         start = int(cursor.split(":")[1])
     matching = [
         event for event in ledger.values()
-        if all(v is None or event["subject"].get(k) == v for k, v in subject.items())
+        if (repo is None or event["subject"].get("repo") in names)
+        and all(v is None or event["subject"].get(k) == v
+                for k, v in subject.items() if k != "repo")
         and (since_at is None or _timestamp(event["ts"]) >= since_at)
         and (until_at is None or _timestamp(event["ts"]) <= until_at)
         and (knowledge_type is None or event["knowledge_type"] == knowledge_type)
