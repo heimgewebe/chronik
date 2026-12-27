@@ -732,6 +732,33 @@ def test_current_uses_counterevidence_outside_query(paths):
     assert hit["refuted_by"] == [ref["event_id"]]
 
 
+def test_transfer_expands_only_exact_historical_repo_reads(paths):
+    data, outbox = paths
+    old, new = "heimgewebe/commonthing", "alexdermohr/commonthing"
+    rows = []
+    for i, name in enumerate((old, new, "other/commonthing")):
+        row = event(f"transfer:{i}")
+        row["subject"].update(repo=name, pr_number=100 + i)
+        k.capture(row, outbox)
+        rows.append(row)
+    assert k.import_pending(outbox, data)["verified"] == 3
+    for name in (old, new):
+        first = k.search(repo=name, limit=1)
+        assert first["matching_count"] == 2
+        second = k.search(repo=name, cursor=first["next_cursor"])
+        hits = [item["event"] for item in first["events"] + second["events"]]
+        assert sorted(hits, key=lambda e: e["record_key"]) == rows[:2]
+        assert k.search(repo=name, pr_number=100)["events"][0]["event"] == rows[0]
+        assert not k.search(repo=name, pr_number=102)["events"]
+    with pytest.raises(ValueError, match="cursor"):
+        k.search(repo=old, cursor=first["next_cursor"])
+    assert k.search(repo="other/commonthing")["matching_count"] == 1
+    assert not k.search(repo="commonthing")["events"]
+    assert k.search(component="outbox")["matching_count"] == 3
+    for row in rows:
+        assert k.get(row["event_id"])["event"] == row
+
+
 def test_subject_before_limit_and_bound_knowledge_cursor(paths):
     data, outbox = paths
     for i in range(23):
