@@ -76,7 +76,9 @@ def test_outbox_import_units_are_direct_bounded_and_hardened():
     assert "PrivateDevices=true" not in service
     assert "ProtectKernelModules=true" not in service
     assert "OnUnitActiveSec=2min" in timer
-    assert "Persistent=true" in timer
+    assert "OnBootSec=2min" in timer
+    assert "Persistent=false" in timer
+    assert "Persistent=true" not in timer
     assert "WantedBy=timers.target" in timer
 
 

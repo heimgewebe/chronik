@@ -6,7 +6,9 @@ OnBootSec=2min
 OnUnitActiveSec=2min
 AccuracySec=30s
 RandomizedDelaySec=15s
-Persistent=true
+# A timestamp from a previous boot can suppress the first monotonic
+# trigger on manager reload before the import has ever run this boot.
+Persistent=false
 Unit=chronik-outbox-import.service
 
 [Install]
