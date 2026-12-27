@@ -69,23 +69,40 @@ def digest(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
+class InvalidKnowledge(ValueError):
+    """Validation failure with bounded metadata independent of its wording."""
+
+    def __init__(self, code: str, field: str, message: str, *, limit: int | None = None):
+        super().__init__(message)
+        self.code = code
+        self.field = field
+        self.limit = limit
+
+
+def _field_code(label: str) -> str:
+    # Keep the original text for older clients during rolling upgrades.
+    return "subject_reference" if label.startswith("subject.") else {
+        "ts": "timestamp", "evidence_ref": "evidence_reference",
+    }.get(label, label)
+
+
 def _text(value: Any, maximum: int, label: str, way_out: str = "") -> str:
-    # Grabowski maps these messages literally (_KNOWLEDGE_VALIDATION_DIAGNOSTICS).
-    # Release a new wording there first; an unknown one is reported as uncertain.
+    code = _field_code(label)
     if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{label} must be a nonempty bounded string")
+        raise InvalidKnowledge(code, label, f"{label} must be a nonempty bounded string")
     if len(value) > maximum:
-        raise ValueError(
-            f"{label} has {len(value)} characters, limit is {maximum}{way_out}")
+        raise InvalidKnowledge(code + "_length", label,
+            f"{label} has {len(value)} characters, limit is {maximum}{way_out}", limit=maximum)
     if "\x00" in value:
-        raise ValueError(f"{label} contains a NUL character")
+        raise InvalidKnowledge(code, label, f"{label} contains a NUL character")
     return value
 
 
 def _reference_text(value: Any, maximum: int, label: str) -> str:
     value = _text(value, maximum, label)
     if SECRETS.search(value):
-        raise ValueError(f"{label} contains forbidden raw or credential-like data")
+        raise InvalidKnowledge(_field_code(label), label,
+                               f"{label} contains forbidden raw or credential-like data")
     return value
 
 
@@ -94,9 +111,9 @@ def _timestamp(value: Any) -> datetime:
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as exc:
-        raise ValueError("ts must be ISO-8601") from exc
+        raise InvalidKnowledge("timestamp", "ts", "ts must be ISO-8601") from exc
     if parsed.tzinfo is None:
-        raise ValueError("ts must be timezone-aware")
+        raise InvalidKnowledge("timestamp", "ts", "ts must be timezone-aware")
     return parsed.astimezone(timezone.utc)
 
 
@@ -106,29 +123,29 @@ def identity(source: dict[str, Any], record_key: str) -> str:
 
 def validate(event: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(event, dict) or set(event) != REQUIRED:
-        raise ValueError("unexpected or missing knowledge fields")
+        raise InvalidKnowledge("record_shape", "record", "unexpected or missing knowledge fields")
     if event["schema_version"] != VERSION or event["kind"] != KIND:
-        raise ValueError("unsupported knowledge event contract")
+        raise InvalidKnowledge("record_contract", "record", "unsupported knowledge event contract")
     _timestamp(event["ts"])
     record_key = _reference_text(event["record_key"], 160, "record_key")
     if not KEY.fullmatch(record_key):
-        raise ValueError("record_key must be a stable opaque reference")
+        raise InvalidKnowledge("record_key", "record_key", "record_key must be a stable opaque reference")
     source = event["source"]
     if not isinstance(source, dict) or set(source) != SOURCE_KEYS:
-        raise ValueError("source requires system and component")
+        raise InvalidKnowledge("source_fields", "source", "source requires system and component")
     source = {name: _reference_text(source[name], 100, f"source.{name}") for name in SOURCE_KEYS}
     if not KEY.fullmatch(source["system"]) or not KEY.fullmatch(source["component"]):
-        raise ValueError("invalid source identity")
+        raise InvalidKnowledge("source_identity", "source", "invalid source identity")
     if event["event_id"] != identity(source, record_key):
-        raise ValueError("event_id does not match source and record_key")
+        raise InvalidKnowledge("event_identity", "event_id", "event_id does not match source and record_key")
     subject = event["subject"]
     if (not isinstance(subject, dict) or not subject or
             not set(subject).issubset(SUBJECT_KEYS)):
-        raise ValueError("subject needs a bounded target")
+        raise InvalidKnowledge("subject_fields", "subject", "subject needs a bounded target")
     for name, value in subject.items():
         if name == "pr_number":
             if type(value) is not int or value < 1:
-                raise ValueError("pr_number must be positive integer")
+                raise InvalidKnowledge("subject_pr_number", "subject.pr_number", "pr_number must be positive integer")
         else:
             _reference_text(value, 200, "subject." + name)
             if name == "component":
@@ -137,31 +154,32 @@ def validate(event: dict[str, Any]) -> dict[str, Any]:
                 # discarding legitimate spaces or localized names.
                 if (len(value) > 160 or value.strip() != value or
                         any(ord(char) < 32 or ord(char) == 127 for char in value)):
-                    raise ValueError("invalid subject component")
+                    raise InvalidKnowledge("subject_component", "subject.component", "invalid subject component")
             elif not KEY.fullmatch(value):
-                raise ValueError("invalid subject reference")
+                raise InvalidKnowledge("subject_reference", "subject." + name, "invalid subject reference")
     if not isinstance(event["knowledge_type"], str) or event["knowledge_type"] not in TYPES:
-        raise ValueError("unsupported knowledge type")
+        raise InvalidKnowledge("knowledge_type", "knowledge_type", "unsupported knowledge type")
     if not isinstance(event["epistemic_status"], str) or event["epistemic_status"] not in STATES:
-        raise ValueError("unsupported epistemic status")
+        raise InvalidKnowledge("epistemic_status", "epistemic_status", "unsupported epistemic status")
     statement = _text(event["statement"], 900, "statement",
                       "; capture a summary and reference the full text")
     if "\n" in statement or "\r" in statement:
-        raise ValueError("statement must be a single minimized sentence")
+        raise InvalidKnowledge("statement", "statement", "statement must be a single minimized sentence")
     refs = event["evidence_refs"]
     if (not isinstance(refs, list) or not 1 <= len(refs) <= 8
             or any(not isinstance(ref, str) for ref in refs)
             or len(set(refs)) != len(refs)):
-        raise ValueError("each knowledge entry needs 1-8 distinct evidence refs")
+        raise InvalidKnowledge("evidence_references", "evidence_refs",
+                                   "each knowledge entry needs 1-8 distinct evidence refs")
     for ref in refs:
         _reference_text(ref, 240, "evidence_ref")
         if not REF.fullmatch(ref):
-            raise ValueError(
+            raise InvalidKnowledge("evidence_reference_form", "evidence_ref",
                 "evidence_ref needs the form system:reference with only letters, "
                 "digits and :/._@#-; without a link use conversation:<date>:<topic>")
     relations = event["relations"]
     if not isinstance(relations, list) or len(relations) > 8:
-        raise ValueError("invalid knowledge relations")
+        raise InvalidKnowledge("relations", "relations", "invalid knowledge relations")
     seen = set()
     for relation in relations:
         if (not isinstance(relation, dict) or set(relation) != {"type", "event_id"}
@@ -170,13 +188,13 @@ def validate(event: dict[str, Any]) -> dict[str, Any]:
                 or not isinstance(relation["event_id"], str)
                 or not SHA.fullmatch(relation["event_id"])
                 or relation["event_id"] == event["event_id"]):
-            raise ValueError("invalid knowledge relation")
+            raise InvalidKnowledge("relations", "relations", "invalid knowledge relation")
         pair = (relation["type"], relation["event_id"])
         if pair in seen:
-            raise ValueError("duplicate knowledge relation")
+            raise InvalidKnowledge("relations", "relations", "duplicate knowledge relation")
         seen.add(pair)
     if len(canonical(event)) > MAX_ENTRY_BYTES:
-        raise ValueError("knowledge event exceeds size budget")
+        raise InvalidKnowledge("record_size", "record", "knowledge event exceeds size budget", limit=MAX_ENTRY_BYTES)
     return event
 
 
@@ -264,7 +282,7 @@ def capture(event: dict[str, Any], outbox_root: Path) -> dict[str, Any]:
         try:
             _confirm_queued(path, raw)
         except FileNotFoundError:
-            raise ValueError(
+            raise InvalidKnowledge("evidence_beyond_origin", "evidence_refs",
                 f"epistemic_status {status} needs evidence beyond user-decision: and "
                 "conversation: references") from None
         created = False
@@ -596,7 +614,8 @@ def import_pending(outbox_root: Path, data_dir: Path,
                     pass
             errors.append({"event_id": path.stem, "error": type(exc).__name__})
         except (OSError, ValueError) as exc:
-            errors.append({"event_id": path.stem, "error": type(exc).__name__})
+            error = "ValueError" if isinstance(exc, InvalidKnowledge) else type(exc).__name__
+            errors.append({"event_id": path.stem, "error": error})
     # Always reacquire a coherent committed snapshot. Reuse validation only
     # within this invocation and only when no write was attempted.
     final_raw = storage.read_domain_snapshot(DOMAIN)

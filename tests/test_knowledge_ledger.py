@@ -1053,3 +1053,44 @@ def test_statement_at_the_limit_is_kept_unshortened(paths):
     value = origin_event(statement="x" * 900)
     stored = json.loads(Path(k.capture(value, outbox)["path"]).read_text())
     assert stored["statement"] == "x" * 900
+
+
+def test_capture_diagnostics_opt_in_preserves_legacy_and_conflict(paths):
+    import subprocess
+    import sys
+
+    data, outbox = paths
+    record = data / "record.json"
+    cli = Path(__file__).parents[1] / "tools/knowledge_ledger.py"
+
+    def run(obj, mode="json-v1"):
+        record.write_text(json.dumps(obj))
+        return subprocess.run(
+            [sys.executable, "-I", str(cli), "--outbox-root", str(outbox),
+             "capture", "--record", str(record)],
+            env={**os.environ, "CHRONIK_CAPTURE_DIAGNOSTICS": mode},
+            capture_output=True, text=True, timeout=15)
+
+    value = event()
+    invalid = dict(value, record_key="private invalid key")
+    legacy = run(invalid, "")
+    assert legacy.returncode == 2 and not legacy.stdout
+    assert legacy.stderr == "chronik-knowledge: ValueError: record_key must be a stable opaque reference\n"
+    for obj, code, field, limit in [
+        (invalid, "record_key", "record_key", None),
+        (dict(value, statement="x" * 901), "statement_length", "statement", 900),
+        (dict(value, evidence_refs=["conversation:initial"]), "evidence_beyond_origin", "evidence_refs", None),
+        (dict(value, evidence_refs=["bad ref"]), "evidence_reference_form", "evidence_ref", None),
+    ]:
+        result = run(obj)
+        assert result.returncode == 2 and not result.stdout
+        assert json.loads(result.stderr) == {
+            "kind": "chronik.capture.rejected.v1", "phase": "before_write",
+            "code": code, "field": field, "limit": limit}
+    assert not outbox.exists()
+    queued = run(value)
+    assert queued.returncode == 0 and json.loads(queued.stdout)["new"]
+    conflict = run(dict(value, statement="Another claim."))
+    assert conflict.returncode == 2 and not conflict.stdout
+    assert conflict.stderr == "chronik-knowledge: ValueError: existing identity has different payload\n"
+    assert json.loads(Path(json.loads(queued.stdout)["path"]).read_text()) == value

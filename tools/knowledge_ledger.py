@@ -85,10 +85,12 @@ def main(argv=None) -> int:
     try:
         if args.command == "capture":
             if args.record.stat().st_size > knowledge.MAX_ENTRY_BYTES:
-                raise ValueError("source record is larger than knowledge budget")
+                raise knowledge.InvalidKnowledge(
+                    "record_size", "record", "source record is larger than knowledge budget",
+                    limit=knowledge.MAX_ENTRY_BYTES)
             obj = json.loads(args.record.read_text(encoding="utf-8"))
             if not isinstance(obj, dict):
-                raise ValueError("record must be a JSON object")
+                raise knowledge.InvalidKnowledge("record_shape", "record", "record must be a JSON object")
             if "event_id" not in obj:
                 event = knowledge.build(**obj)
             else:
@@ -115,6 +117,17 @@ def main(argv=None) -> int:
                     include_routine=args.include_routine, limit=args.limit)
         else:
             result = knowledge.coverage(args.outbox_root, args.data_dir)
+    except knowledge.InvalidKnowledge as exc:
+        # Only the capture validator can attest this phase. IO errors and
+        # conflicts retain their original diagnostics and require readback.
+        if (args.command == "capture"
+                and os.environ.get("CHRONIK_CAPTURE_DIAGNOSTICS") == "json-v1"):
+            print(json.dumps({"kind": "chronik.capture.rejected.v1",
+                              "phase": "before_write", "code": exc.code,
+                              "field": exc.field, "limit": exc.limit}), file=sys.stderr)
+        else:
+            print("chronik-knowledge: ValueError: " + str(exc), file=sys.stderr)
+        return 2
     except (OSError, ValueError, TypeError, KeyError, storage.StorageError) as exc:
         print("chronik-knowledge: " + type(exc).__name__ + ": " + str(exc),
               file=sys.stderr)
