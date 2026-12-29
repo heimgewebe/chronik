@@ -1214,3 +1214,46 @@ def test_archive_reuse_rejects_redirected_bundle_directory(tmp_path, monkeypatch
     assert result["sources_removed"] == 0
     assert source.exists()
     assert any("real directory" in item["error"] for item in result["errors"])
+
+
+def test_writer_reappend_after_unverified_archive_is_idempotent(
+    tmp_path, monkeypatch
+):
+    # Grabowski keeps an event in its loose source when it cannot verify the
+    # derived archive index (heimgewebe/grabowski chronik write path). The
+    # same event may then reappear after it was archived: alone (identical
+    # generation) or together with new events (overlapping generation).
+    data, receipts, outbox, source_dir = configure(tmp_path, monkeypatch)
+    name = "grabowski_task-one-a1.jsonl"
+    original = event("agent.run.completed", "a")
+    source = write_source(source_dir, name, [original])
+    import_first(outbox, receipts)
+    assert compact(outbox, receipts, apply=True)["sources_removed"] == 1
+    assert not source.exists()
+
+    write_source(source_dir, name, [original])
+    identical = import_first(outbox, receipts)
+    assert identical["events_imported"] == 0
+    healed = compact(outbox, receipts, apply=True)
+    assert healed["errors"] == []
+    assert healed["already_archived_sources"] == 1
+    assert not source.exists()
+
+    successor = event("agent.run.blocked", "b")
+    write_source(source_dir, name, [original, successor])
+    overlapping = import_first(outbox, receipts)
+    assert overlapping["events_imported"] == 1
+    compacted = compact(outbox, receipts, apply=True)
+    assert compacted["errors"] == []
+    assert not source.exists()
+
+    replay = coding_memory.import_grabowski_outbox(
+        outbox_root=outbox, receipt_dir=receipts
+    )
+    assert replay["errors"] == []
+    assert replay["events_imported"] == 0
+    ids = [
+        json.loads(line)["payload"]["event_id"]
+        for line in (data / "agent.ledger.jsonl").read_text().splitlines()
+    ]
+    assert sorted(ids) == sorted([original["event_id"], successor["event_id"]])
