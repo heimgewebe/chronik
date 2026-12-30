@@ -1,5 +1,39 @@
 # Optimierungsplan für heimgewebe/chronik
 
+> **Stand 30.12.2026, ersetzt die Prioritäten unten.** Der Plan vom August
+> ging von einem laufenden HTTP-Dienst (`app.py`, `/v1/tail`) als Hauptpfad
+> aus. Im Betrieb ist das nicht mehr so: `chronik.service` läuft nicht, es
+> gibt keinen externen HTTP-Verbraucher. Der tatsächliche Pfad ist
+> Grabowski-Outbox → `chronik-outbox-import` (Timer, ca. 2 min) →
+> `agent.ledger.jsonl` / `knowledge.ledger.jsonl` → Lesen über Grabowskis
+> `grabowski_chronik_full_search` und den Agent-Bootstrap.
+> Die JSONL-Ledger bleiben die einzige Wahrheit.
+>
+> **Umgesetzt (22.–30.12.):**
+> - Wortweise Suche mit Ranking, Routine-Einträge beim Lesen ausgeblendet,
+>   Frische-Signal (chronik #325).
+> - Automatischer Chronik-Release (grabowski #2125, heim-pc #666).
+> - Verdichtung nach Abbruch (#326), Belegregel (#328).
+> - Kein Ereignisverlust bei defektem Archivindex, Schreibfehler werden
+>   protokolliert und gemeldet (grabowski #2177, chronik #332).
+> - Einmaliger Rückfall ins andere Ledger bei vollständigem Nulltreffer
+>   (grabowski #2178).
+> - Erfolgreiche Deploys/Merges/Recoveries werden nicht mehr zusätzlich als
+>   Wissen geschrieben (grabowski #2178).
+>
+> **Messwerte 29.12. (7 Tage):** 1321 Suchaufrufe; Wissen 75 % mit Treffer,
+> Agent-Ledger 27 %. Import: 0 Fehler, 0 Sperr-Timeouts, Median 1,9 s,
+> p95 6,3 s. Verdichtung: Median 7 s.
+>
+> **Daraus folgt:**
+> - Kein Suchindex (SQLite/FTS), kein Validierungs-Checkpoint und keine
+>   geänderte Sperrstrategie ohne neuen Messbefund.
+> - Abschnitte 1.2, 1.4, 2.1, 2.2 und 3.2 betreffen den ruhenden HTTP-Pfad und
+>   sind bis zu einem echten Verbraucher zurückgestellt.
+> - Offene Hebel nur nach Messung: Nutzen des Ledger-Rückfalls
+>   (Usage-Zeile `fallback`), Komponentennamen vereinheitlichen,
+>   `related_hints` (2 von 1321 Aufrufen) entfernen.
+
 Dieser Plan basiert auf einer Architektur- und Code-Evaluierung und definiert Maßnahmen zur Weiterentwicklung des Repositories. Ziel ist die Verbesserung von Wartbarkeit, Sicherheit und Skalierbarkeit unter Beibehaltung des Lean-Ansatzes (ADR-0001, ADR-0002).
 
 ## 1. Wartbarkeit & Code-Qualität (Kurzfristig)
