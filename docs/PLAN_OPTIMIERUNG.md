@@ -9,15 +9,18 @@
 > `grabowski_chronik_full_search` und den Agent-Bootstrap.
 > Die JSONL-Ledger bleiben die einzige Wahrheit.
 >
-> **Umgesetzt (22.–30.12.):**
+> **Umgesetzt (22.–31.12.):**
 > - Wortweise Suche mit Ranking, Routine-Einträge beim Lesen ausgeblendet,
 >   Frische-Signal (chronik #325).
 > - Automatischer Chronik-Release (grabowski #2125, heim-pc #666).
 > - Verdichtung nach Abbruch (#326), Belegregel (#328).
 > - Kein Ereignisverlust bei defektem Archivindex, Schreibfehler werden
 >   protokolliert und gemeldet (grabowski #2177, chronik #332).
-> - Einmaliger Rückfall ins andere Ledger bei vollständigem Nulltreffer
->   (grabowski #2178).
+> - Einmaliger Rückfall vom Agent- ins Wissens-Ledger bei vollständigem
+>   Nulltreffer (grabowski #2178). Die Gegenrichtung ist wieder entfernt
+>   (grabowski #2186, 0 von 54 mit Treffer).
+> - Leere Wissenssuche nach einer Ereignis-ID meldet `pending_import`, wenn der
+>   Eintrag erfasst, aber noch nicht importiert ist (grabowski #2186).
 > - Erfolgreiche Deploys/Merges/Recoveries werden nicht mehr zusätzlich als
 >   Wissen geschrieben (grabowski #2178).
 >
@@ -25,13 +28,15 @@
 > Agent-Ledger 27 %. Import: 0 Fehler, 0 Sperr-Timeouts, Median 1,9 s,
 > p95 6,3 s. Verdichtung: Median 7 s.
 >
+> **Messwerte 30.12. (24 h nach #2178):** Rückfall Agent → Wissen 31 von 56 mit
+> Treffer, Median 0,65 s; Agent-Suchen mit Ergebnis 5 → 36 von 70.
+>
 > **Daraus folgt:**
 > - Kein Suchindex (SQLite/FTS), kein Validierungs-Checkpoint und keine
 >   geänderte Sperrstrategie ohne neuen Messbefund.
 > - Abschnitte 1.2, 1.4, 2.1, 2.2 und 3.2 betreffen den ruhenden HTTP-Pfad und
 >   sind bis zu einem echten Verbraucher zurückgestellt.
-> - Offene Hebel nur nach Messung: Nutzen des Ledger-Rückfalls
->   (Usage-Zeile `fallback`), Komponentennamen vereinheitlichen,
+> - Offene Hebel nur nach Messung: Komponentennamen vereinheitlichen,
 >   `related_hints` (2 von 1321 Aufrufen) entfernen.
 
 Dieser Plan basiert auf einer Architektur- und Code-Evaluierung und definiert Maßnahmen zur Weiterentwicklung des Repositories. Ziel ist die Verbesserung von Wartbarkeit, Sicherheit und Skalierbarkeit unter Beibehaltung des Lean-Ansatzes (ADR-0001, ADR-0002).
